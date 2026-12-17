@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAMPLE: Post-Quantum Readiness Proof (simulated lab data) | Agency</title>
+<style>
+:root{--red:#ee0000;--ink:#151515;--mute:#6a6e73;--line:#d2d2d2;--soft:#f5f5f5;--pass:#3e8635;--fail:#c9190b;--warn:#c58c00;--info:#2b9af3}
+*{box-sizing:border-box}body{font-feature-settings:"calt" 0,"liga" 0;font-variant-ligatures:none;margin:0;font-family:"Red Hat Text","Helvetica Neue",Arial,sans-serif;color:var(--ink);background:#fff;font-size:14px;line-height:1.45}
+header{background:var(--ink);color:#fff;padding:28px 40px 22px;border-bottom:6px solid var(--red)}
+header .kicker{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#c7c7c7}
+header h1{font-family:"Red Hat Display","Helvetica Neue",Arial,sans-serif;font-size:30px;margin:6px 0 4px;font-weight:700}
+header .meta{color:#c7c7c7;font-size:13px}
+main{padding:28px 40px 40px;max-width:1280px;margin:0 auto}
+h2{font-family:"Red Hat Display","Helvetica Neue",Arial,sans-serif;font-size:20px;margin:34px 0 12px;padding-bottom:6px;border-bottom:2px solid var(--ink)}
+h3{font-size:16px;margin:0 0 8px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-top:4px}
+.kpi{border:1px solid var(--line);border-top:4px solid var(--red);padding:14px 16px;background:#fff}
+.kpi .label{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+.kpi .value{font-family:"Red Hat Display",Arial,sans-serif;font-size:30px;font-weight:700;margin-top:4px}
+.kpi .value small{font-size:15px;color:var(--mute);font-weight:500}
+.arrow{color:var(--red);padding:0 6px}
+.mandates{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.mand{background:var(--soft);padding:12px 14px;border-left:4px solid var(--ink)}
+.mand b{display:block;font-size:13px}.mand .due{font-size:12px;color:var(--mute)}.mand .st{margin-top:6px;font-size:13px}
+.host{border:1px solid var(--line);margin:16px 0;padding:18px 20px}
+.host .top{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;flex-wrap:wrap}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;background:var(--soft);border:1px solid var(--line);margin-left:6px;vertical-align:middle}
+.score{min-width:260px}
+.bar{height:10px;background:#e7e7e7;position:relative;margin-top:6px}
+.bar span{position:absolute;left:0;top:0;bottom:0;background:var(--pass)}
+.bar.before span{background:#8a8d90}
+table{border-collapse:collapse;width:100%;margin:10px 0 4px;font-size:13px}
+th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);border-bottom:1px solid var(--ink);padding:6px 8px}
+td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:top}
+.pill{display:inline-block;min-width:46px;text-align:center;font-size:11px;font-weight:700;padding:2px 7px;border-radius:3px;color:#fff;text-transform:uppercase}
+.pass{background:var(--pass)}.fail{background:var(--fail)}.warn{background:var(--warn)}.info,.na{background:#8a8d90}.good{background:var(--pass)}.high{background:var(--fail)}.medium{background:var(--warn)}
+.st-quantum-vulnerable{color:var(--fail);font-weight:700}.st-pq-hybrid,.st-pq{color:var(--pass);font-weight:700}
+code,.mono{font-family:"Red Hat Mono",Menlo,Consolas,monospace;font-size:12px}
+.ev{background:var(--soft);padding:6px 8px;margin-top:4px;white-space:pre-wrap;font-family:"Red Hat Mono",Menlo,Consolas,monospace;font-size:11.5px;color:#333}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media (max-width:900px){.cols{grid-template-columns:1fr}main{padding:20px}}
+.note{color:var(--mute);font-size:12px}
+footer{border-top:1px solid var(--line);color:var(--mute);font-size:12px;padding:16px 40px}
+</style>
+</head>
+<body>
+<header>
+  <div class="kicker">Red Hat Enterprise Linux &middot; Ansible &middot; Post-quantum cryptography</div>
+  <h1>SAMPLE: Post-Quantum Readiness Proof (simulated lab data)</h1>
+  <div class="meta">Agency &middot; run 20261129T230000Z &middot; generated 2026-11-29T23:00:00Z &middot; profile NIST</div>
+</header>
+<main>
+
+<div class="kpis">
+  <div class="kpi"><div class="label">Fleet readiness (targets)</div>
+    <div class="value">0<small>%</small><span class="arrow">&rarr;</span>100<small>%</small></div></div>
+  <div class="kpi"><div class="label">Quantum-vulnerable TLS endpoints</div>
+    <div class="value">1<span class="arrow">&rarr;</span>0</div></div>
+  <div class="kpi"><div class="label">Quantum-vulnerable SSH channels</div>
+    <div class="value">1<span class="arrow">&rarr;</span>0</div></div>
+  <div class="kpi"><div class="label">Proofs passed</div>
+    <div class="value">7<small> / 7</small></div>
+    <div class="note">1 informational</div></div>
+  <div class="kpi"><div class="label">Evidence signature (ML-DSA-87)</div>
+    <div class="value" style="font-size:20px;margin-top:10px">Verified</div></div>
+</div>
+
+<h2>What this maps to</h2>
+<div class="mandates">
+  <div class="mand"><b>EO 14412: PQC key establishment</b><span class="due">HVAs and high-impact systems by Dec 31, 2030</span>
+    <div class="st">Hybrid ML-KEM on 1 of 1 target TLS endpoint(s)</div></div>
+  <div class="mand"><b>EO 14412: PQC digital signatures</b><span class="due">HVAs and high-impact systems by Dec 31, 2031</span>
+    <div class="st">ML-DSA identity on 1 of 1 target TLS endpoint(s)</div></div>
+  <div class="mand"><b>EO 14412: CBOM minimum elements</b><span class="due">CISA/NIST guidance due within 270 days of the order</span>
+    <div class="st">CycloneDX 1.6 CBOM per host, linked to RPM purls; ALL VALID: 4/4 CBOM files valid (built-in CycloneDX 1.6 rules)</div></div>
+  <div class="mand"><b>NIST IR 8547 (final, Oct 2026)</b><span class="due">Quantum-vulnerable public-key algorithms deprecated after 2030, disallowed after 2035</span>
+    <div class="st">Every classical asset is tagged in the CBOM (pqc-demo:nist-ir-8547)</div></div>
+  <div class="mand"><b>CNSA 2.0 (National Security Systems)</b><span class="due">New acquisitions from Jan 1, 2027: ML-KEM-1024, ML-DSA-87</span>
+    <div class="st">Parameter check: 0 of 1 endpoint(s) meet it (profile NIST: ML-KEM-768 / ML-DSA-65; set pqc_profile=cnsa2 for ML-DSA-87)</div></div>
+</div>
+<p class="note">These cards show where the evidence fits. They are not a compliance determination.</p>
+
+<h2>Hosts</h2>
+
+<div class="host">
+  <div class="top">
+    <div>
+      <h3>app1<span class="badge">RHEL 9.9</span><span class="badge">target</span></h3>
+      <div class="note">Crypto policy: <code>DEFAULT</code> &rarr; <code>DEFAULT:PQ</code>
+        &middot; OpenSSL 3.5.1 &middot; OpenSSH 9.9</div>
+    </div>
+    <div class="score">
+      <div class="note">Before: 0% (0/4 checks)</div><div class="bar before"><span style="width:0%"></span></div>
+      <div class="note" style="margin-top:8px">After: 100% (4/4 checks)</div><div class="bar"><span style="width:100%"></span></div>
+    </div>
+  </div>
+  <table>
+    <tr><th style="width:46%">Check</th><th>Before</th><th>After</th><th>Detail (after)</th></tr>
+    
+    <tr><td>System-wide crypto policy enables PQC</td>
+      <td><span class="pill fail">fail</span></td>
+      <td><span class="pill pass">pass</span></td>
+      <td class="mono">DEFAULT:PQ (PQ algorithms active)</td></tr>
+    
+    <tr><td>TLS key exchange uses hybrid ML-KEM (harvest-now-decrypt-later)</td>
+      <td><span class="pill fail">fail</span></td>
+      <td><span class="pill pass">pass</span></td>
+      <td class="mono">app1:443 X25519MLKEM768</td></tr>
+    
+    <tr><td>TLS server offers an ML-DSA identity to PQ clients (quantum forgery)</td>
+      <td><span class="pill fail">fail</span></td>
+      <td><span class="pill pass">pass</span></td>
+      <td class="mono">app1:443 ML-DSA-65</td></tr>
+    
+    <tr><td>SSH (the Ansible channel) negotiates hybrid ML-KEM</td>
+      <td><span class="pill fail">fail</span></td>
+      <td><span class="pill pass">pass</span></td>
+      <td class="mono">mlkem768x25519-sha256</td></tr>
+    
+  </table>
+  
+  <table>
+    <tr><th>TLS endpoint</th><th>Key exchange (default client)</th><th>Hybrid ML-KEM</th><th>Identity offered</th><th>Legacy clients</th></tr>
+    
+    <tr><td class="mono">app1:443 (nginx)</td>
+      <td class="mono st-pq-hybrid">X25519MLKEM768</td>
+      <td>yes</td>
+      <td class="mono">ML-DSA-65 + RSA-2048</td>
+      <td>served</td></tr>
+    
+  </table>
+  <div class="note">SSH (the channel Ansible uses): <code class="st-pq-hybrid">mlkem768x25519-sha256</code> (before: <code>curve25519-sha256</code>) &middot; server accepts mlkem768x25519-sha256: yes</div>
+  <div class="cols">
+    <div>
+      <table><tr><th>Findings</th><th>Asset</th><th>What to do</th></tr>
+      <tr><td><span class="pill info">info</span> Host keys are classical (ECDSA-256, ED25519-256, RSA-3072); no standardized PQ SSH signature exists yet.</td><td class="mono">SSH host keys</td><td>Track IETF ML-DSA-for-SSH work; key exchange is the priority (HNDL).</td></tr><tr><td><span class="pill info">info</span> Classical public keys found in /etc/pki/nginx.</td><td class="mono">1 certificate(s) on disk</td><td>Plan re-issuance with ML-DSA where clients support it (NIST IR 8547: deprecated after 2030).</td></tr>
+      </table>
+    </div>
+    <div>
+      <table><tr><th>SBOM view: packages that inherit the system crypto policy</th><th>Count</th></tr>
+      <tr><td>Consumers of openssl</td><td>15</td></tr><tr><td>Consumers of gnutls</td><td>3</td></tr><tr><td>Consumers of nss</td><td>2</td></tr><tr><td>Consumers of libgcrypt</td><td>2</td></tr>
+      <tr><td colspan="2" class="note">Crypto providers: openssl-libs-3.5.1-4.el9_7, openssl-3.5.1-4.el9_7, gnutls-3.8.10-1.el9, nss-3.118.1-1.el9, openssh-9.9p1-3.el9, openssh-server-9.9p1-3.el9, openssh-clients-9.9p1-3.el9, crypto-policies-20260616-1.git1a2b3c4.el9, &hellip;</td></tr>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="host">
+  <div class="top">
+    <div>
+      <h3>ctrl<span class="badge">RHEL 10.3</span><span class="badge">reference (scan only)</span></h3>
+      <div class="note">Crypto policy: <code>DEFAULT</code> &rarr; <code>DEFAULT</code>
+        &middot; OpenSSL 3.5.4 &middot; OpenSSH 9.9</div>
+    </div>
+    <div class="score">
+      <div class="note">Before: 100% (2/2 checks)</div><div class="bar before"><span style="width:100%"></span></div>
+      <div class="note" style="margin-top:8px">After: 100% (2/2 checks)</div><div class="bar"><span style="width:100%"></span></div>
+    </div>
+  </div>
+  <table>
+    <tr><th style="width:46%">Check</th><th>Before</th><th>After</th><th>Detail (after)</th></tr>
+    
+    <tr><td>System-wide crypto policy enables PQC</td>
+      <td><span class="pill pass">pass</span></td>
+      <td><span class="pill pass">pass</span></td>
+      <td class="mono">DEFAULT (PQ algorithms active)</td></tr>
+    
+    <tr><td>TLS key exchange uses hybrid ML-KEM</td>
+      <td><span class="pill na">na</span></td>
+      <td><span class="pill na">na</span></td>
+      <td class="mono">no TLS service reachable from the control node</td></tr>
+    
+    <tr><td>TLS server offers an ML-DSA identity</td>
+      <td><span class="pill na">na</span></td>
+      <td><span class="pill na">na</span></td>
+      <td class="mono">no TLS service reachable from the control node</td></tr>
+    
+    <tr><td>SSH (the Ansible channel) negotiates hybrid ML-KEM</td>
+      <td><span class="pill pass">pass</span></td>
+      <td><span class="pill pass">pass</span></td>
+      <td class="mono">mlkem768x25519-sha256</td></tr>
+    
+  </table>
+  
+  <div class="note">SSH (the channel Ansible uses): <code class="st-pq-hybrid">mlkem768x25519-sha256</code> (before: <code>mlkem768x25519-sha256</code>) &middot; server accepts mlkem768x25519-sha256: yes</div>
+  <div class="cols">
+    <div>
+      <table><tr><th>Findings</th><th>Asset</th><th>What to do</th></tr>
+      <tr><td><span class="pill info">info</span> Host keys are classical (ECDSA-256, ED25519-256, RSA-3072); no standardized PQ SSH signature exists yet.</td><td class="mono">SSH host keys</td><td>Track IETF ML-DSA-for-SSH work; key exchange is the priority (HNDL).</td></tr><tr><td><span class="pill good">good</span> Red Hat post-quantum release key is installed (ML-DSA-87+Ed448).</td><td class="mono">RPM signing</td><td>-</td></tr>
+      </table>
+    </div>
+    <div>
+      <table><tr><th>SBOM view: packages that inherit the system crypto policy</th><th>Count</th></tr>
+      <tr><td>Consumers of openssl</td><td>15</td></tr><tr><td>Consumers of gnutls</td><td>3</td></tr><tr><td>Consumers of nss</td><td>2</td></tr><tr><td>Consumers of libgcrypt</td><td>2</td></tr>
+      <tr><td colspan="2" class="note">Crypto providers: openssl-libs-3.5.4-2.el10, openssl-3.5.4-2.el10, gnutls-3.8.10-2.el10, openssh-9.9p1-14.el10, openssh-server-9.9p1-14.el10, openssh-clients-9.9p1-14.el10, crypto-policies-20260901-1.gitabc1234.el10, rpm-sequoia-1.9.0-1.el10</td></tr>
+      </table>
+    </div>
+  </div>
+</div>
+
+
+
+<h2>Proofs (control node acting as auditor)</h2>
+<table>
+  <tr><th style="width:70px">Result</th><th>Proof</th><th>Expected</th><th>Observed</th></tr>
+  
+  <tr><td><span class="pill pass">pass</span></td>
+    <td>app1:443  PQ client gets hybrid ML-KEM key exchange<div class="ev">Peer signature type: mldsa65
+Negotiated TLS1.3 group: X25519MLKEM768
+New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+Verify return code: 0 (ok)</div></td>
+    <td>X25519MLKEM768 (or another hybrid ML-KEM group)</td><td class="mono">X25519MLKEM768</td></tr>
+  
+  <tr><td><span class="pill pass">pass</span></td>
+    <td>app1:443  PQ client authenticates the server with ML-DSA<div class="ev">Peer signature type: mldsa65
+Negotiated TLS1.3 group: X25519MLKEM768
+New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+Verify return code: 0 (ok)</div></td>
+    <td>mldsa65 signature, chain verified to the PQC root, name checked</td><td class="mono">mldsa65, verify=ok</td></tr>
+  
+  <tr><td><span class="pill pass">pass</span></td>
+    <td>app1:443  Legacy client still connects (no outage)<div class="ev">Peer signature type: RSA-PSS
+Server Temp Key: X25519, 253 bits
+New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+Verify return code: 0 (ok)</div></td>
+    <td>RSA-PSS signature with a classical group, verified to the legacy CA</td><td class="mono">RSA-PSS / X25519</td></tr>
+  
+  <tr><td><span class="pill info">info</span></td>
+    <td>app1:443  CNSA 2.0 parameter check (ML-KEM-1024 + ML-DSA-87)<div class="ev">New, (NONE), Cipher is (NONE)
+Verify return code: 0 (ok)</div></td>
+    <td>SecP384r1MLKEM1024 with an mldsa87 signature</td><td class="mono">handshake-failure / -</td></tr>
+  
+  <tr><td><span class="pill pass">pass</span></td>
+    <td>app1  Ansible SSH channel negotiates hybrid ML-KEM<div class="ev">kex: algorithm: mlkem768x25519-sha256
+server accepts mlkem768x25519-sha256: True</div></td>
+    <td>mlkem768x25519-sha256</td><td class="mono">mlkem768x25519-sha256</td></tr>
+  
+  <tr><td><span class="pill pass">pass</span></td>
+    <td>app1  System-wide crypto policy has PQC enabled<div class="ev">update-crypto-policies --show -&gt; DEFAULT:PQ
+CURRENT.pol: KEM-ECDH, MLDSA44, MLDSA65, MLDSA87, MLKEM768-X25519, P256-MLKEM768</div></td>
+    <td>ML-KEM/ML-DSA present in /etc/crypto-policies/state/CURRENT.pol</td><td class="mono">DEFAULT:PQ (PQ active)</td></tr>
+  
+  <tr><td><span class="pill pass">pass</span></td>
+    <td>Every CBOM is valid CycloneDX 1.6<div class="ev">PASS before/app1.cbom.cdx.json          CycloneDX 1.6,  63 components,  28 crypto assets,  27 dependency entries
+PASS before/ctrl.cbom.cdx.json          CycloneDX 1.6,  52 components,  22 crypto assets,  22 dependency entries
+PASS after/app1.cbom.cdx.json           CycloneDX 1.6,  67 components,  32 crypto assets,  28 dependency entries
+PASS after/ctrl.cbom.cdx.json           CycloneDX 1.6,  52 components,  22 crypto assets,  22 dependency entries
+ALL VALID: 4/4 CBOM files valid (built-in CycloneDX 1.6 rules)</div></td>
+    <td>valid</td><td class="mono">ALL VALID: 4/4 CBOM files valid (built-in CycloneDX 1.6 rules)</td></tr>
+  
+  <tr><td><span class="pill pass">pass</span></td>
+    <td>Evidence manifest is signed with ML-DSA-87 and verifies<div class="ev">MANIFEST.sha256: 9 files</div></td>
+    <td>Verified OK</td><td class="mono">Verified OK</td></tr>
+  
+</table>
+
+
+
+<h2>Evidence pack</h2>
+<table>
+  <tr><td style="width:240px">Pack</td><td class="mono">evidence/pack-20261129T230000Z/ (9 files listed in MANIFEST.sha256)</td></tr>
+  <tr><td>Signature</td><td class="mono">ML-DSA-87: Verified OK</td></tr>
+  <tr><td>Verify it yourself</td><td class="mono">cd evidence/pack-20261129T230000Z &amp;&amp; openssl dgst -verify signing.pub.pem -signature MANIFEST.sha256.sig MANIFEST.sha256</td></tr>
+  <tr><td>CBOM validation</td><td><div class="ev">PASS before/app1.cbom.cdx.json          CycloneDX 1.6,  63 components,  28 crypto assets,  27 dependency entries
+PASS before/ctrl.cbom.cdx.json          CycloneDX 1.6,  52 components,  22 crypto assets,  22 dependency entries
+PASS after/app1.cbom.cdx.json           CycloneDX 1.6,  67 components,  32 crypto assets,  28 dependency entries
+PASS after/ctrl.cbom.cdx.json           CycloneDX 1.6,  52 components,  22 crypto assets,  22 dependency entries
+ALL VALID: 4/4 CBOM files valid (built-in CycloneDX 1.6 rules)</div></td></tr>
+</table>
+
+
+</main>
+<footer>
+  Generated by rhel-pqc-proof-demo 1.0.0. Algorithm behavior follows Red Hat documentation: RHEL 10 "Securing networks" (post-quantum algorithms in OpenSSL),
+  RHEL 10 "Security hardening" (system-wide cryptographic policies, NO-PQ), RHEL 9.7 release notes (PQ subpolicy, OpenSSL 3.5),
+  and the crypto_policies RHEL system role. Lab demonstration: certificates come from a demo CA.
+</footer>
+</body>
+</html>

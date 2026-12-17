@@ -1,0 +1,170 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  rhel-pqc-proof-demo lab: a private VPC with two RHEL instances.
+  ctrl (Ansible control node) is reachable on SSH from AdminCidr only.
+  app1 (demo target) is reachable on SSH and HTTPS from ctrl only.
+  Delete the stack to remove everything it created.
+
+Parameters:
+  CtrlAmiId:
+    Type: AWS::EC2::Image::Id
+    Description: RHEL 10.1+ x86_64 AMI for the control node (aws-lab.sh looks it up)
+  App1AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: RHEL 10.1+ or RHEL 9.8+ x86_64 AMI for the target (aws-lab.sh looks it up)
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: EC2 key pair used to log in as ec2-user
+  AdminCidr:
+    Type: String
+    Description: Your public IP as a /32; the only address allowed to SSH to ctrl
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$'
+  CtrlRootDevice:
+    Type: String
+    Default: /dev/sda1
+    Description: Root device name of the ctrl AMI (aws-lab.sh reads it from the AMI)
+  App1RootDevice:
+    Type: String
+    Default: /dev/sda1
+    Description: Root device name of the app1 AMI (aws-lab.sh reads it from the AMI)
+  CtrlInstanceType:
+    Type: String
+    Default: t3.medium
+  App1InstanceType:
+    Type: String
+    Default: t3.small
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: pqc-demo-lab }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: pqc-demo-lab }]
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: pqc-demo-lab }]
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: pqc-demo-lab }]
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !Ref RouteTable
+
+  CtrlSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: pqc-demo-lab ctrl - SSH from the admin IP only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref AdminCidr, Description: SSH from admin }
+      Tags: [{ Key: Name, Value: pqc-demo-lab-ctrl }]
+
+  App1SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: pqc-demo-lab app1 - SSH and HTTPS from ctrl only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, SourceSecurityGroupId: !Ref CtrlSecurityGroup, Description: SSH from ctrl }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, SourceSecurityGroupId: !Ref CtrlSecurityGroup, Description: HTTPS from ctrl }
+      Tags: [{ Key: Name, Value: pqc-demo-lab-app1 }]
+
+  Ctrl:
+    Type: AWS::EC2::Instance
+    DependsOn: DefaultRoute
+    Properties:
+      ImageId: !Ref CtrlAmiId
+      InstanceType: !Ref CtrlInstanceType
+      KeyName: !Ref KeyName
+      SubnetId: !Ref Subnet
+      PrivateIpAddress: 10.42.1.10
+      SecurityGroupIds: [!Ref CtrlSecurityGroup]
+      MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+      PropagateTagsToVolumeOnCreation: true
+      BlockDeviceMappings:
+        - DeviceName: !Ref CtrlRootDevice
+          Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags: [{ Key: Name, Value: pqc-demo-ctrl }, { Key: Project, Value: rhel-pqc-proof-demo }]
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          # Prepares the Ansible control node. Progress: /var/log/cloud-init-output.log
+          set -euxo pipefail
+          hostnamectl set-hostname ctrl.pqc.lab
+          printf '10.42.1.10 ctrl.pqc.lab ctrl\n10.42.1.11 app1.pqc.lab app1\n' >> /etc/hosts
+          dnf -y update
+          dnf -y install ansible-core rhel-system-roles tar python3
+          dnf -y install python3-jsonschema || echo "python3-jsonschema not available; the kit falls back to built-in CBOM checks"
+          echo "ready $(date -u +%FT%TZ)" > /var/lib/pqc-lab-ready
+
+  App1:
+    Type: AWS::EC2::Instance
+    DependsOn: DefaultRoute
+    Properties:
+      ImageId: !Ref App1AmiId
+      InstanceType: !Ref App1InstanceType
+      KeyName: !Ref KeyName
+      SubnetId: !Ref Subnet
+      PrivateIpAddress: 10.42.1.11
+      SecurityGroupIds: [!Ref App1SecurityGroup]
+      MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled }
+      PropagateTagsToVolumeOnCreation: true
+      BlockDeviceMappings:
+        - DeviceName: !Ref App1RootDevice
+          Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags: [{ Key: Name, Value: pqc-demo-app1 }, { Key: Project, Value: rhel-pqc-proof-demo }]
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          # Prepares the demo target. nginx and the "before" state come from ./demo.sh setup.
+          set -euxo pipefail
+          hostnamectl set-hostname app1.pqc.lab
+          printf '10.42.1.10 ctrl.pqc.lab ctrl\n10.42.1.11 app1.pqc.lab app1\n' >> /etc/hosts
+          dnf -y update
+          dnf -y install python3
+          echo "ready $(date -u +%FT%TZ)" > /var/lib/pqc-lab-ready
+
+Outputs:
+  CtrlInstanceId:
+    Value: !Ref Ctrl
+  App1InstanceId:
+    Value: !Ref App1
+  CtrlPublicIp:
+    Value: !GetAtt Ctrl.PublicIp
+  CtrlPrivateIp:
+    Value: 10.42.1.10
+  App1PrivateIp:
+    Value: 10.42.1.11

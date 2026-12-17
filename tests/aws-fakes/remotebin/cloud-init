@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo "cloud-init $*" >> "$SIM/remote.log"; exit ${CI_RC:-0}

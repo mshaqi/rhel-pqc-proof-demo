@@ -1,0 +1,6 @@
+# Demo keys and run-time evidence stay on the control node
+pki/
+evidence/
+files/schema/
+__pycache__/
+*.pyc

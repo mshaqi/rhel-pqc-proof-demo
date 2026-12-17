@@ -1,0 +1,178 @@
+{#- rhel-pqc-proof-demo evidence report. Self-contained HTML; standard Jinja2 filters only. -#}
+{%- set m = model -%}
+{%- set fb = m.fleet_before -%}
+{%- set fa = m.fleet_after -%}
+{%- set pc = m.proof_counts | default({}) -%}
+{%- set ev = m.evidence | default({}) -%}
+{%- set targets = m.hosts | selectattr('current.role', 'equalto', 'target') | list -%}
+{%- set eps_all = [] -%}
+{%- for h in targets -%}{%- for e in h.current.endpoints | default([]) -%}{%- set _ = eps_all.append(e) -%}{%- endfor -%}{%- endfor -%}
+{%- set eps_hybrid = eps_all | selectattr('hybrid_supported') | list -%}
+{%- set eps_ident = eps_all | selectattr('pq_identity') | list -%}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ m.title | e }} | {{ m.org | e }}</title>
+<style>
+:root{--red:#ee0000;--ink:#151515;--mute:#6a6e73;--line:#d2d2d2;--soft:#f5f5f5;--pass:#3e8635;--fail:#c9190b;--warn:#c58c00;--info:#2b9af3}
+*{box-sizing:border-box}body{font-feature-settings:"calt" 0,"liga" 0;font-variant-ligatures:none;margin:0;font-family:"Red Hat Text","Helvetica Neue",Arial,sans-serif;color:var(--ink);background:#fff;font-size:14px;line-height:1.45}
+header{background:var(--ink);color:#fff;padding:28px 40px 22px;border-bottom:6px solid var(--red)}
+header .kicker{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#c7c7c7}
+header h1{font-family:"Red Hat Display","Helvetica Neue",Arial,sans-serif;font-size:30px;margin:6px 0 4px;font-weight:700}
+header .meta{color:#c7c7c7;font-size:13px}
+main{padding:28px 40px 40px;max-width:1280px;margin:0 auto}
+h2{font-family:"Red Hat Display","Helvetica Neue",Arial,sans-serif;font-size:20px;margin:34px 0 12px;padding-bottom:6px;border-bottom:2px solid var(--ink)}
+h3{font-size:16px;margin:0 0 8px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-top:4px}
+.kpi{border:1px solid var(--line);border-top:4px solid var(--red);padding:14px 16px;background:#fff}
+.kpi .label{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+.kpi .value{font-family:"Red Hat Display",Arial,sans-serif;font-size:30px;font-weight:700;margin-top:4px}
+.kpi .value small{font-size:15px;color:var(--mute);font-weight:500}
+.arrow{color:var(--red);padding:0 6px}
+.mandates{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.mand{background:var(--soft);padding:12px 14px;border-left:4px solid var(--ink)}
+.mand b{display:block;font-size:13px}.mand .due{font-size:12px;color:var(--mute)}.mand .st{margin-top:6px;font-size:13px}
+.host{border:1px solid var(--line);margin:16px 0;padding:18px 20px}
+.host .top{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;flex-wrap:wrap}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;background:var(--soft);border:1px solid var(--line);margin-left:6px;vertical-align:middle}
+.score{min-width:260px}
+.bar{height:10px;background:#e7e7e7;position:relative;margin-top:6px}
+.bar span{position:absolute;left:0;top:0;bottom:0;background:var(--pass)}
+.bar.before span{background:#8a8d90}
+table{border-collapse:collapse;width:100%;margin:10px 0 4px;font-size:13px}
+th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);border-bottom:1px solid var(--ink);padding:6px 8px}
+td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:top}
+.pill{display:inline-block;min-width:46px;text-align:center;font-size:11px;font-weight:700;padding:2px 7px;border-radius:3px;color:#fff;text-transform:uppercase}
+.pass{background:var(--pass)}.fail{background:var(--fail)}.warn{background:var(--warn)}.info,.na{background:#8a8d90}.good{background:var(--pass)}.high{background:var(--fail)}.medium{background:var(--warn)}
+.st-quantum-vulnerable{color:var(--fail);font-weight:700}.st-pq-hybrid,.st-pq{color:var(--pass);font-weight:700}
+code,.mono{font-family:"Red Hat Mono",Menlo,Consolas,monospace;font-size:12px}
+.ev{background:var(--soft);padding:6px 8px;margin-top:4px;white-space:pre-wrap;font-family:"Red Hat Mono",Menlo,Consolas,monospace;font-size:11.5px;color:#333}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media (max-width:900px){.cols{grid-template-columns:1fr}main{padding:20px}}
+.note{color:var(--mute);font-size:12px}
+footer{border-top:1px solid var(--line);color:var(--mute);font-size:12px;padding:16px 40px}
+</style>
+</head>
+<body>
+<header>
+  <div class="kicker">Red Hat Enterprise Linux &middot; Ansible &middot; Post-quantum cryptography</div>
+  <h1>{{ m.title | e }}</h1>
+  <div class="meta">{{ m.org | e }} &middot; run {{ m.run_id | default('-') }} &middot; generated {{ m.generated_at }} &middot; profile {{ m.profile | upper }}</div>
+</header>
+<main>
+
+<div class="kpis">
+  <div class="kpi"><div class="label">Fleet readiness (targets)</div>
+    <div class="value">{% if fb %}{{ fb.score }}<small>%</small>{% endif %}{% if fb and fa %}<span class="arrow">&rarr;</span>{% endif %}{% if fa %}{{ fa.score }}<small>%</small>{% endif %}</div></div>
+  <div class="kpi"><div class="label">Quantum-vulnerable TLS endpoints</div>
+    <div class="value">{% if fb %}{{ fb.vulnerable_endpoints }}{% endif %}{% if fb and fa %}<span class="arrow">&rarr;</span>{% endif %}{% if fa %}{{ fa.vulnerable_endpoints }}{% endif %}</div></div>
+  <div class="kpi"><div class="label">Quantum-vulnerable SSH channels</div>
+    <div class="value">{% if fb %}{{ fb.ssh_vulnerable }}{% endif %}{% if fb and fa %}<span class="arrow">&rarr;</span>{% endif %}{% if fa %}{{ fa.ssh_vulnerable }}{% endif %}</div></div>
+  {% if m.proofs | default([]) %}<div class="kpi"><div class="label">Proofs passed</div>
+    <div class="value">{{ pc.pass | default(0) }}<small> / {{ pc.pass | default(0) + pc.fail | default(0) }}</small></div>
+    <div class="note">{% if pc.warn | default(0) %}{{ pc.warn }} warning{{ 's' if pc.warn > 1 }}{% endif %}{% if pc.warn | default(0) and pc.info | default(0) %} &middot; {% endif %}{% if pc.info | default(0) %}{{ pc.info }} informational{% endif %}</div></div>{% endif %}
+  {% if ev.signature is defined %}<div class="kpi"><div class="label">Evidence signature ({{ ev.algorithm | default('ML-DSA-87') }})</div>
+    <div class="value" style="font-size:20px;margin-top:10px">{{ 'Verified' if 'Verified' in ev.signature else 'NOT verified' }}</div></div>{% endif %}
+</div>
+
+<h2>What this maps to</h2>
+<div class="mandates">
+  <div class="mand"><b>EO 14412: PQC key establishment</b><span class="due">HVAs and high-impact systems by Dec 31, 2030</span>
+    <div class="st">Hybrid ML-KEM on {{ eps_hybrid | length }} of {{ eps_all | length }} target TLS endpoint(s)</div></div>
+  <div class="mand"><b>EO 14412: PQC digital signatures</b><span class="due">HVAs and high-impact systems by Dec 31, 2031</span>
+    <div class="st">ML-DSA identity on {{ eps_ident | length }} of {{ eps_all | length }} target TLS endpoint(s)</div></div>
+  <div class="mand"><b>EO 14412: CBOM minimum elements</b><span class="due">CISA/NIST guidance due within 270 days of the order</span>
+    <div class="st">CycloneDX 1.6 CBOM per host, linked to RPM purls{% if ev.validation | default([]) %}; {{ ev.validation | last }}{% endif %}</div></div>
+  <div class="mand"><b>NIST IR 8547 (final, Oct 2026)</b><span class="due">Quantum-vulnerable public-key algorithms deprecated after 2030, disallowed after 2035</span>
+    <div class="st">Every classical asset is tagged in the CBOM (pqc-demo:nist-ir-8547)</div></div>
+  <div class="mand"><b>CNSA 2.0 (National Security Systems)</b><span class="due">New acquisitions from Jan 1, 2027: ML-KEM-1024, ML-DSA-87</span>
+    <div class="st">{% set cn = m.proofs | selectattr('id', 'equalto', 'tls-cnsa2') | list %}{% if cn %}Parameter check: {{ cn | selectattr('result', 'equalto', 'pass') | list | length }} of {{ cn | length }} endpoint(s) meet it{% if m.profile != 'cnsa2' %} (profile NIST: ML-KEM-768 / ML-DSA-65; set pqc_profile=cnsa2 for ML-DSA-87){% endif %}{% else %}Evaluated per asset in the CBOM (pqc-demo:cnsa2-parameters){% endif %}</div></div>
+</div>
+<p class="note">These cards show where the evidence fits. They are not a compliance determination.</p>
+
+<h2>Hosts</h2>
+{% for h in m.hosts %}{% set c = h.current %}{% set b = h.before %}{% set a = h.after %}
+<div class="host">
+  <div class="top">
+    <div>
+      <h3>{{ h.name | e }}<span class="badge">{{ c.os }}</span><span class="badge">{{ 'reference (scan only)' if c.role == 'reference' else 'target' }}</span>{% if c.fips %}<span class="badge">FIPS mode</span>{% endif %}</h3>
+      <div class="note">Crypto policy: {% if b %}<code>{{ b.policy.current }}</code>{% endif %}{% if b and a %} &rarr; {% endif %}{% if a %}<code>{{ a.policy.current }}</code>{% endif %}
+        &middot; OpenSSL {{ c.openssl | default('?') }} &middot; OpenSSH {{ c.openssh | default('?') }}</div>
+    </div>
+    <div class="score">
+      {% if b %}<div class="note">Before: {{ b.score }}% ({{ b.passed }}/{{ b.applicable }} checks)</div><div class="bar before"><span style="width:{{ b.score }}%"></span></div>{% endif %}
+      {% if a %}<div class="note" style="margin-top:8px">After: {{ a.score }}% ({{ a.passed }}/{{ a.applicable }} checks)</div><div class="bar"><span style="width:{{ a.score }}%"></span></div>{% endif %}
+    </div>
+  </div>
+  <table>
+    <tr><th style="width:46%">Check</th>{% if b %}<th>Before</th>{% endif %}{% if a %}<th>After</th>{% endif %}<th>Detail ({{ 'after' if a else 'before' }})</th></tr>
+    {% for chk in c.checks %}{% set bc = (b.checks | selectattr('id', 'equalto', chk.id) | list | first | default(none)) if b else none %}
+    <tr><td>{{ chk.label }}</td>
+      {% if b %}<td><span class="pill {{ bc.result if bc else 'na' }}">{{ bc.result if bc else 'na' }}</span></td>{% endif %}
+      {% if a %}<td><span class="pill {{ chk.result }}">{{ chk.result }}</span></td>{% endif %}
+      <td class="mono">{{ chk.detail | e }}</td></tr>
+    {% endfor %}
+  </table>
+  {% if c.endpoints %}
+  <table>
+    <tr><th>TLS endpoint</th><th>Key exchange (default client)</th><th>Hybrid ML-KEM</th><th>Identity offered</th><th>Legacy clients</th></tr>
+    {% for e in c.endpoints %}
+    <tr><td class="mono">{{ h.name }}:{{ e.port }} ({{ e.process | default('?') }})</td>
+      <td class="mono st-{{ e.kex_status }}">{{ e.kex | default('?') }}</td>
+      <td>{{ 'yes' if e.hybrid_supported else 'no' }}</td>
+      <td class="mono">{% if e.pq_cert %}{{ e.pq_cert.key }} + {% endif %}{{ e.cert.key | default('?') }}</td>
+      <td>{{ 'served' if e.legacy_ok else 'not served' }}</td></tr>
+    {% endfor %}
+  </table>{% endif %}
+  {% if c.ssh %}<div class="note">SSH (the channel Ansible uses): <code class="st-{{ c.ssh.status }}">{{ c.ssh.kex | default('?') }}</code>{% if b and b.ssh and a %} (before: <code>{{ b.ssh.kex }}</code>){% endif %} &middot; server accepts mlkem768x25519-sha256: {{ 'yes' if c.ssh.server_accepts_pq else 'no' }}</div>{% endif %}
+  <div class="cols">
+    <div>
+      <table><tr><th>Findings</th><th>Asset</th><th>What to do</th></tr>
+      {% for f in c.findings %}<tr><td><span class="pill {{ f.severity }}">{{ f.severity }}</span> {{ f.issue | e }}</td><td class="mono">{{ f.asset | e }}</td><td>{{ f.fix | e }}</td></tr>{% else %}<tr><td colspan="3">No open findings.</td></tr>{% endfor %}
+      </table>
+    </div>
+    <div>
+      <table><tr><th>SBOM view: packages that inherit the system crypto policy</th><th>Count</th></tr>
+      {% for lib, n in (c.sbom | default({})).items() %}<tr><td>Consumers of {{ lib }}</td><td>{{ n }}</td></tr>{% endfor %}
+      <tr><td colspan="2" class="note">Crypto providers: {{ (c.sbom_providers | default([]))[:8] | join(', ') }}{% if (c.sbom_providers | default([])) | length > 8 %}, &hellip;{% endif %}</td></tr>
+      </table>
+    </div>
+  </div>
+</div>
+{% endfor %}
+
+{% if m.proofs | default([]) %}
+<h2>Proofs (control node acting as auditor)</h2>
+<table>
+  <tr><th style="width:70px">Result</th><th>Proof</th><th>Expected</th><th>Observed</th></tr>
+  {% for p in m.proofs %}
+  <tr><td><span class="pill {{ p.result }}">{{ p.result }}</span></td>
+    <td>{{ p.label | e }}{% if p.evidence %}<div class="ev">{{ p.evidence | join('\n') | e }}</div>{% endif %}</td>
+    <td>{{ p.expected | e }}</td><td class="mono">{{ p.observed | e }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+{% if ev.pack is defined %}
+<h2>Evidence pack</h2>
+<table>
+  <tr><td style="width:240px">Pack</td><td class="mono">evidence/{{ ev.pack }}/ ({{ ev.manifest_files | default('?') }} files listed in MANIFEST.sha256)</td></tr>
+  <tr><td>Signature</td><td class="mono">{{ ev.algorithm | default('ML-DSA-87') }}: {{ ev.signature | default('-') | e }}</td></tr>
+  <tr><td>Verify it yourself</td><td class="mono">cd evidence/{{ ev.pack }} &amp;&amp; openssl dgst -verify signing.pub.pem -signature MANIFEST.sha256.sig MANIFEST.sha256</td></tr>
+  <tr><td>CBOM validation</td><td><div class="ev">{{ ev.validation | default([]) | join('\n') | e }}</div></td></tr>
+</table>
+{% elif ev.validation | default([]) %}
+<h2>CBOM validation</h2>
+<div class="ev">{{ ev.validation | join('\n') | e }}</div>
+{% endif %}
+
+</main>
+<footer>
+  Generated by {{ m.kit }}. Algorithm behavior follows Red Hat documentation: RHEL 10 "Securing networks" (post-quantum algorithms in OpenSSL),
+  RHEL 10 "Security hardening" (system-wide cryptographic policies, NO-PQ), RHEL 9.7 release notes (PQ subpolicy, OpenSSL 3.5),
+  and the crypto_policies RHEL system role. Lab demonstration: certificates come from a demo CA.
+</footer>
+</body>
+</html>

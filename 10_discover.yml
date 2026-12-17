@@ -1,0 +1,128 @@
+---
+# DISCOVER: agentless inventory of deployed cryptography + CycloneDX 1.6 CBOM/SBOM.
+#   ansible-playbook 10_discover.yml                 # phase "before"
+#   ansible-playbook 10_discover.yml -e phase=after  # used by 30_verify.yml
+
+- name: "DISCOVER 1/3 | Start the run"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Run identifiers
+      ansible.builtin.set_fact:
+        pqc_phase: "{{ phase | default('before') }}"
+        pqc_run_id: "{{ lookup('ansible.builtin.pipe', 'date -u +%Y%m%dT%H%M%SZ') }}"
+        pqc_generated_at: "{{ lookup('ansible.builtin.pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}"
+
+    - name: Evidence folder for this phase
+      ansible.builtin.file:
+        path: "{{ pqc_evidence_dir }}/{{ pqc_phase }}"
+        state: directory
+        mode: "0755"
+
+- name: "DISCOVER 2/3 | Inventory cryptography on every host (read-only)"
+  hosts: pqc_targets:pqc_reference
+  become: true
+  gather_facts: false
+  vars:
+    run: "{{ hostvars['localhost'] }}"
+  tasks:
+    - name: Scan policy, OpenSSL/OpenSSH capabilities, sshd, certificates, services and crypto RPMs
+      pqc_host_scan:
+        cert_paths: "{{ pqc_cert_paths }}"
+        sbom_scope: "{{ pqc_sbom_scope }}"
+        probe_skip_ports: "{{ pqc_probe_skip_ports }}"
+      register: scan
+
+    - name: Probe each TLS service from the control node (what a traffic harvester would record)
+      pqc_tls_probe:
+        host: "{{ pqc_address }}"
+        ports: "{{ scan.tls_candidate_ports }}"
+        probes: "{{ pqc_discovery_probes }}"
+        timeout: "{{ pqc_probe_timeout }}"
+      delegate_to: localhost
+      become: false
+      when: scan.tls_candidate_ports | default([]) | length > 0
+      register: tls
+
+    - name: Observe the key exchange of the SSH channel that Ansible itself uses
+      pqc_ssh_probe:
+        host: "{{ pqc_address }}"
+        port: "{{ scan.ssh.port | default(22) }}"
+        user: "{{ ansible_user | default(omit) }}"
+      delegate_to: localhost
+      become: false
+      register: sshp
+
+    - name: Score the host
+      ansible.builtin.set_fact:
+        pqc_meta:
+          host: "{{ inventory_hostname }}"
+          address: "{{ pqc_address }}"
+          phase: "{{ run.pqc_phase }}"
+          run_id: "{{ run.pqc_run_id }}"
+          generated_at: "{{ run.pqc_generated_at }}"
+          profile: "{{ pqc_profile }}"
+          role: "{{ 'reference' if inventory_hostname in (groups['pqc_reference'] | default([])) else 'target' }}"
+          identity_ports: "{{ pqc_identity_ports }}"
+
+    - name: Assessment
+      ansible.builtin.set_fact:
+        pqc_summary: "{{ scan | pqc_assess(tls, sshp, pqc_meta) }}"
+
+    - name: Write the CycloneDX 1.6 CBOM (crypto assets linked to the RPMs that implement them)
+      ansible.builtin.copy:
+        dest: "{{ pqc_evidence_dir }}/{{ run.pqc_phase }}/{{ inventory_hostname }}.cbom.cdx.json"
+        content: "{{ scan | pqc_cbom(tls, sshp, pqc_meta) | to_nice_json(indent=2) }}\n"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+
+    - name: Keep the raw observations as evidence
+      ansible.builtin.copy:
+        dest: "{{ pqc_evidence_dir }}/{{ run.pqc_phase }}/{{ inventory_hostname }}.raw.json"
+        content: "{{ {'scan': scan, 'tls': tls, 'ssh': sshp} | to_nice_json(indent=2) }}\n"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+
+- name: "DISCOVER 3/3 | Fleet view, CBOM validation, report"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Gather the host assessments
+      ansible.builtin.set_fact:
+        pqc_summaries: >-
+          {{ ((groups['pqc_targets'] | default([])) + (groups['pqc_reference'] | default([])))
+             | map('extract', hostvars, 'pqc_summary') | select('defined') | list }}
+
+    - name: Save the fleet summary
+      ansible.builtin.copy:
+        dest: "{{ pqc_evidence_dir }}/{{ pqc_phase }}/summary.json"
+        content: "{{ pqc_summaries | to_nice_json(indent=2) }}\n"
+        mode: "0644"
+
+    - name: Validate every CBOM (CycloneDX 1.6 structure; official schema too if downloaded)
+      ansible.builtin.command:
+        cmd: "python3 {{ pqc_kit_dir }}/files/validate_cbom.py --schema-dir {{ pqc_kit_dir }}/files/schema {{ pqc_evidence_dir }}/{{ pqc_phase }}"
+      register: pqc_validation
+      changed_when: false
+      failed_when: false
+
+    - name: Write the report
+      ansible.builtin.template:
+        src: "{{ pqc_kit_dir }}/templates/report.html.j2"
+        dest: "{{ pqc_evidence_dir }}/report.html"
+        mode: "0644"
+      vars:
+        model: >-
+          {{ pqc_summaries | pqc_report_model([], [],
+                {'validation': pqc_validation.stdout_lines | default([])},
+                {'org': pqc_org_name, 'profile': pqc_profile, 'run_id': pqc_run_id,
+                 'generated_at': pqc_generated_at, 'title': 'Post-Quantum Discovery Report'}) }}
+      when: pqc_phase == 'before'
+
+    - name: What we found
+      ansible.builtin.debug:
+        msg: "{{ pqc_summaries | pqc_console('PQC DISCOVERY | phase=' ~ pqc_phase ~ ' | run ' ~ pqc_run_id) + [''] + pqc_validation.stdout_lines | default([]) + ['', 'CBOMs:  ' ~ pqc_evidence_dir ~ '/' ~ pqc_phase ~ '/<host>.cbom.cdx.json', 'Report: ' ~ pqc_evidence_dir ~ '/report.html'] }}"

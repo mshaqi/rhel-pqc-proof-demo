@@ -1,0 +1,36 @@
+---
+# DRIFT (optional, 1 minute): simulate someone rolling PQC back on a target, e.g. to
+# "fix" a compatibility ticket. Then run 30_verify.yml to watch the proofs catch it,
+# and 20_remediate.yml to self-heal. In AAP, schedule 30_verify as a recurring job.
+#   ansible-playbook 40_drift.yml
+
+- name: "DRIFT | Roll PQC back on the targets"
+  hosts: pqc_targets
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Choose the rollback policy for this release
+      ansible.builtin.set_fact:
+        pqc_drift_policy: >-
+          {{ 'DEFAULT:NO-PQ' if ansible_facts['distribution_version'] is version('10.1', '>=') else 'DEFAULT' }}
+
+    - name: Out-of-band change (deliberately not using the system role, like a manual fix would)
+      ansible.builtin.command: update-crypto-policies --set {{ pqc_drift_policy }}
+      changed_when: true
+
+    - name: The service picks up the rolled-back policy on restart
+      ansible.builtin.service:
+        name: nginx
+        state: restarted
+
+    - name: Restart sshd as well
+      ansible.builtin.service:
+        name: sshd
+        state: restarted
+
+    - name: What changed
+      ansible.builtin.debug:
+        msg:
+          - "Drift injected on {{ inventory_hostname }}: crypto policy is now {{ pqc_drift_policy }} (PQC off)."
+          - "Detect it:   ansible-playbook 30_verify.yml"
+          - "Self-heal:   ansible-playbook 20_remediate.yml"

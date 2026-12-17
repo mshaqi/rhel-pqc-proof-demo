@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>{{ pqc_org_name }} demo application</title>
+<style>body{font-family:'Red Hat Text',Arial,sans-serif;margin:3rem;color:#151515}h1{color:#ee0000}</style></head>
+<body><h1>{{ pqc_org_name }} demo application</h1>
+<p>Served by nginx on {{ inventory_hostname }} ({{ ansible_facts['distribution'] | default('RHEL') }} {{ ansible_facts['distribution_version'] | default('') }}).</p>
+<p>TLS settings come from the RHEL system-wide crypto policy.</p></body></html>

@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Stateful fake AWS CLI for testing aws-lab.sh. State: $SIM/aws.json. Log: $SIM/aws.log.
+Knobs (env): FAIL_CREDS=1, DENY=<substring of args that returns AccessDenied>, DELETE_FAIL_ONCE=1,
+STRAY=1 (seed a lab instance outside any stack)."""
+import json, os, sys
+
+SIM = os.environ["SIM"]
+SF = os.path.join(SIM, "aws.json")
+args = sys.argv[1:]
+line = " ".join(args)
+open(os.path.join(SIM, "aws.log"), "a").write("aws " + line + "\n")
+
+def load():
+    if os.path.exists(SF):
+        return json.load(open(SF))
+    return {"stacks": {}, "keys": {}, "instances": {}, "vpcs": {}, "sgs": {}, "vols": {}, "n": 0}
+st = load()
+def save(): json.dump(st, open(SF, "w"), indent=1)
+def opt(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+def out(*vals): print("\t".join(str(v) for v in vals))
+def err(msg, code=254): sys.stderr.write(msg + "\n"); sys.exit(code)
+
+if args and args[0] == "--version": out("aws-cli/2.17.0 Python/3.11"); sys.exit(0)
+if args[:3] == ["configure", "get", "region"]: out("us-east-1"); sys.exit(0)
+if "--region" in args:
+    i = args.index("--region"); del args[i:i + 2]
+svc, op = args[0], args[1]
+if os.environ.get("DENY") and os.environ["DENY"] in line: err("An error occurred (AccessDenied)", 254)
+if os.environ.get("STRAY") and "i-stray" not in st["instances"]:
+    st["instances"]["i-stray"] = {"state": "running", "stack": None}; save()
+
+PROJECT = "rhel-pqc-proof-demo"
+if (svc, op) == ("sts", "get-caller-identity"):
+    if os.environ.get("FAIL_CREDS"): err("Unable to locate credentials", 255)
+    out("arn:aws:iam::111122223333:user/hatem")
+elif (svc, op) == ("ec2", "describe-images"):
+    if "--image-ids" in args: out("/dev/sda1")
+    elif "RHEL-10." in line:
+        for r in [("2026-01-10T00:00:00.000Z", "ami-101", "RHEL-10.1.0_HVM-20260110-x86_64-0-Hourly2-GP3"),
+                  ("2026-06-01T00:00:00.000Z", "ami-102", "RHEL-10.2.0_HVM-20260601-x86_64-0-Hourly2-GP3"),
+                  ("2026-11-01T00:00:00.000Z", "ami-103b", "RHEL-10.3.0_HVM_BETA-20261101-x86_64-0-Hourly2-GP3"),
+                  ("2026-07-01T00:00:00.000Z", "ami-102a", "RHEL-10.2.0_HVM-20260701-x86_64-0-Access2-GP3")]: out(*r)
+    else: out("2026-05-20T00:00:00.000Z", "ami-98", "RHEL-9.8.0_HVM-20260520-x86_64-0-Hourly2-GP3")
+elif (svc, op) == ("ec2", "describe-key-pairs"):
+    if "--key-names" in args:
+        k = opt("--key-names")
+        if k not in st["keys"]: err("InvalidKeyPair.NotFound")
+        out(k)
+    else:  # lab query: names starting pqc-demo-lab or tagged Project
+        names = [k for k, tags in st["keys"].items() if k.startswith("pqc-demo-lab") or tags.get("Project") == PROJECT]
+        if names: out(*names)
+elif (svc, op) == ("ec2", "create-key-pair"):
+    k = opt("--key-name"); tags = {"Name": "x"}
+    if "Key=Project" in line: tags["Project"] = PROJECT
+    st["keys"][k] = tags; save()
+    print("-----BEGIN OPENSSH PRIVATE KEY-----\nFAKEKEY\n-----END OPENSSH PRIVATE KEY-----")
+elif (svc, op) == ("ec2", "delete-key-pair"):
+    st["keys"].pop(opt("--key-name"), None); save()
+elif (svc, op) == ("cloudformation", "deploy"):
+    name = opt("--stack-name"); st["n"] += 1; n = st["n"]
+    st["stacks"][name] = {"status": "CREATE_COMPLETE", "cidr": [a for a in args if a.startswith("AdminCidr=")][0].split("=", 1)[1],
+                          "ctrl": "i-ctrl%d" % n, "app1": "i-app1%d" % n, "vpc": "vpc-%d" % n}
+    for i in ("i-ctrl%d" % n, "i-app1%d" % n): st["instances"][i] = {"state": "running", "stack": name}
+    st["vpcs"]["vpc-%d" % n] = name; st["sgs"]["sg-%da" % n] = name; st["sgs"]["sg-%db" % n] = name
+    st["vols"]["vol-%da" % n] = name; st["vols"]["vol-%db" % n] = name
+    save(); out("deployed")
+elif (svc, op) == ("cloudformation", "describe-stacks"):
+    name = opt("--stack-name")
+    if name is None:  # lab listing
+        names = [s for s in st["stacks"]]
+        if names: out(*names)
+        sys.exit(0)
+    s = st["stacks"].get(name)
+    if not s: err("Stack with id %s does not exist" % name, 254)
+    q = opt("--query", "")
+    if "StackStatus" in q: out(s["status"])
+    elif "CtrlInstanceId" in q: out(s["ctrl"])
+    elif "App1InstanceId" in q: out(s["app1"])
+    elif "'CtrlAmiId'" in q or "'App1AmiId'" in q: out("ami-101")
+    elif "RootDevice" in q: out("/dev/sda1")
+    else: out("{}")
+elif (svc, op) == ("cloudformation", "describe-stack-resource"):
+    name = opt("--stack-name")
+    if name not in st["stacks"]: err("does not exist")
+    out("sg-ctrl-" + name)
+elif (svc, op) == ("ec2", "describe-security-groups"):
+    if "--group-ids" in args:
+        name = opt("--group-ids").replace("sg-ctrl-", "")
+        out(st["stacks"][name]["cidr"])
+    else:
+        ids = list(st["sgs"]);  out(*ids) if ids else None
+elif (svc, op) == ("ec2", "describe-vpcs"):
+    ids = list(st["vpcs"]); out(*ids) if ids else None
+elif (svc, op) == ("ec2", "describe-volumes"):
+    ids = list(st["vols"]); out(*ids) if ids else None
+elif (svc, op) == ("cloudformation", "update-stack"):
+    name = opt("--stack-name")
+    for a in args:
+        if a.startswith("ParameterKey=AdminCidr,ParameterValue="): st["stacks"][name]["cidr"] = a.split("=", 2)[2]
+    save(); out('{"StackId":"x"}')
+elif (svc, op) == ("cloudformation", "delete-stack"):
+    name = opt("--stack-name"); s = st["stacks"].get(name)
+    if s:
+        if os.environ.get("DELETE_FAIL_ONCE") and not s.get("failed_once"):
+            s["status"] = "DELETE_FAILED"; s["failed_once"] = True
+        else:
+            for i in (s["ctrl"], s["app1"]): st["instances"][i]["state"] = "terminated"
+            st["vpcs"] = {k: v for k, v in st["vpcs"].items() if v != name}
+            st["sgs"] = {k: v for k, v in st["sgs"].items() if v != name}
+            st["vols"] = {k: v for k, v in st["vols"].items() if v != name}
+            del st["stacks"][name]
+        save()
+elif (svc, op) == ("cloudformation", "wait"):
+    if args[2] == "stack-delete-complete":
+        s = st["stacks"].get(opt("--stack-name"))
+        if s and s["status"] == "DELETE_FAILED": err("Waiter StackDeleteComplete failed", 255)
+elif (svc, op) == ("cloudformation", "describe-stack-events"):
+    out("Vpc", "resource has dependencies")
+elif (svc, op) == ("ec2", "describe-instances"):
+    if "--filters" in args:  # lab listing: not terminated
+        ids = [i for i, v in st["instances"].items() if v["state"] != "terminated"]
+        if ids: out(*ids)
+    elif "PublicIpAddress" in line and "Tags" not in line: out("198.51.100.7")
+    elif "State.Name" in line:
+        ids = args[args.index("--instance-ids") + 1:args.index("--query")]
+        out(*[st["instances"].get(i, {"state": "unknown"})["state"] for i in ids])
+    else: out("table")
+elif (svc, op) in (("ec2", "stop-instances"), ("ec2", "start-instances"), ("ec2", "terminate-instances")):
+    ids = args[args.index("--instance-ids") + 1:]
+    for i in ids:
+        if i in st["instances"]:
+            st["instances"][i]["state"] = {"stop-instances": "stopped", "start-instances": "running", "terminate-instances": "terminated"}[op]
+    save(); out("{}")
+elif (svc, op) == ("ec2", "wait"):
+    pass
+else:
+    err("UNHANDLED aws " + line, 99)

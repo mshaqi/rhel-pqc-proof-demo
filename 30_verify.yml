@@ -1,0 +1,177 @@
+---
+# VERIFY: prove it from the outside, re-inventory, and sign the evidence.
+#   ansible-playbook 30_verify.yml
+
+- name: "VERIFY | Re-inventory every host (phase=after)"
+  ansible.builtin.import_playbook: 10_discover.yml
+  vars:
+    phase: after
+
+- name: "VERIFY 1/2 | Proof clients on the control node act as the auditor"
+  hosts: pqc_targets
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Four TLS clients against the demo service (PQ, legacy, default, CNSA 2.0 check)
+      pqc_tls_probe:
+        host: "{{ pqc_address }}"
+        ports: "{{ pqc_verify_ports }}"
+        probes: "{{ pqc_verify_probes }}"
+        verify_name: "{{ pqc_address }}"
+        timeout: "{{ pqc_probe_timeout }}"
+      delegate_to: localhost
+      register: proof_tls
+
+    - name: Evaluate the proofs for this host
+      ansible.builtin.set_fact:
+        pqc_host_proofs: "{{ proof_tls | pqc_proofs(sshp, scan, pqc_meta) }}"
+
+- name: "VERIFY 2/2 | Evidence pack signed with ML-DSA-87, before/after report"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    pack: "{{ pqc_evidence_dir }}/pack-{{ pqc_run_id }}"
+    sign_key: "{{ pqc_pki_dir }}/evidence/signing.key"
+    sign_pub: "{{ pqc_pki_dir }}/evidence/signing.pub.pem"
+  tasks:
+    - name: Collect every host's proofs
+      ansible.builtin.set_fact:
+        pqc_all_proofs: >-
+          {{ groups['pqc_targets'] | default([]) | map('extract', hostvars, 'pqc_host_proofs')
+             | select('defined') | flatten }}
+        pqc_before: >-
+          {{ lookup('ansible.builtin.file', pqc_evidence_dir ~ '/before/summary.json', errors='ignore')
+             | default('[]', true) | from_json }}
+
+    - name: Validate the before and after CBOMs
+      ansible.builtin.command:
+        cmd: >-
+          python3 {{ pqc_kit_dir }}/files/validate_cbom.py --schema-dir {{ pqc_kit_dir }}/files/schema
+          {{ pqc_evidence_dir }}/before {{ pqc_evidence_dir }}/after
+      register: pqc_val
+      changed_when: false
+      failed_when: false
+
+    - name: Evidence signing key (ML-DSA-87), kept on the control node
+      ansible.builtin.file:
+        path: "{{ pqc_pki_dir }}/evidence"
+        state: directory
+        mode: "0700"
+
+    - name: Generate the evidence signing key
+      ansible.builtin.command:
+        cmd: openssl genpkey -algorithm {{ pqc_evidence_algorithm }} -out {{ sign_key }}
+        creates: "{{ sign_key }}"
+
+    - name: Export its public key for auditors
+      ansible.builtin.command:
+        cmd: openssl pkey -in {{ sign_key }} -pubout -out {{ sign_pub }}
+        creates: "{{ sign_pub }}"
+
+    - name: Evidence pack folders
+      ansible.builtin.file:
+        path: "{{ pack }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [before, after]
+
+    - name: Copy the before and after CBOMs and observations into the pack
+      ansible.builtin.copy:
+        src: "{{ pqc_evidence_dir }}/{{ item }}/"
+        dest: "{{ pack }}/{{ item }}/"
+        mode: "0644"
+      loop: [before, after]
+
+    - name: Write the proofs
+      ansible.builtin.copy:
+        dest: "{{ pack }}/proofs.json"
+        content: "{{ pqc_all_proofs | to_nice_json(indent=2) }}\n"
+        mode: "0644"
+
+    - name: Include the public key auditors need
+      ansible.builtin.copy:
+        src: "{{ sign_pub }}"
+        dest: "{{ pack }}/signing.pub.pem"
+        mode: "0644"
+
+    - name: SHA-256 manifest of every evidence file
+      ansible.builtin.shell: |
+        set -e
+        cd "{{ pack }}"
+        find . -type f ! -name 'MANIFEST.sha256*' | LC_ALL=C sort | xargs sha256sum > MANIFEST.sha256
+        wc -l < MANIFEST.sha256
+      register: pqc_manifest
+      changed_when: true
+
+    - name: Sign the manifest with ML-DSA-87
+      ansible.builtin.shell: |
+        cd "{{ pack }}"
+        openssl dgst -sign "{{ sign_key }}" -out MANIFEST.sha256.sig MANIFEST.sha256 2>/dev/null \
+          || openssl pkeyutl -sign -rawin -inkey "{{ sign_key }}" -in MANIFEST.sha256 -out MANIFEST.sha256.sig
+      changed_when: true
+
+    - name: Verify the signature as an auditor would
+      ansible.builtin.shell: |
+        cd "{{ pack }}"
+        openssl dgst -verify signing.pub.pem -signature MANIFEST.sha256.sig MANIFEST.sha256 2>/dev/null \
+          || openssl pkeyutl -verify -rawin -pubin -inkey signing.pub.pem -in MANIFEST.sha256 -sigfile MANIFEST.sha256.sig
+      register: pqc_sigcheck
+      changed_when: false
+      failed_when: false
+
+    - name: Add the fleet-level proofs
+      ansible.builtin.set_fact:
+        pqc_all_proofs: >-
+          {{ pqc_all_proofs + [
+               {'id': 'cbom-valid', 'host': 'fleet',
+                'label': 'Every CBOM is valid CycloneDX 1.6 (before and after)',
+                'result': 'pass' if pqc_val.rc == 0 else 'fail',
+                'expected': 'structure, enums and references valid',
+                'observed': ((pqc_val.stdout_lines | default([])) or ['validator did not run']) | last,
+                'evidence': pqc_val.stdout_lines | default([])},
+               {'id': 'evidence-signed', 'host': 'fleet',
+                'label': 'Evidence manifest is signed with ML-DSA-87 and verifies',
+                'result': 'pass' if (pqc_sigcheck.stdout | default('')) is search('Verified OK|Verified Successfully') else 'fail',
+                'expected': 'Verified OK',
+                'observed': pqc_sigcheck.stdout | default('') | trim | default(pqc_sigcheck.stderr | default('-'), true),
+                'evidence': ['MANIFEST.sha256: ' ~ (((pqc_manifest.stdout_lines | default([])) or ['?']) | last | trim) ~ ' files',
+                             'openssl dgst -verify signing.pub.pem -signature MANIFEST.sha256.sig MANIFEST.sha256']}
+             ] }}
+
+    - name: Save the proofs with the fleet results
+      ansible.builtin.copy:
+        dest: "{{ pqc_evidence_dir }}/proofs.json"
+        content: "{{ pqc_all_proofs | to_nice_json(indent=2) }}\n"
+        mode: "0644"
+
+    - name: Write the before/after report
+      ansible.builtin.template:
+        src: "{{ pqc_kit_dir }}/templates/report.html.j2"
+        dest: "{{ pqc_evidence_dir }}/report.html"
+        mode: "0644"
+      vars:
+        model: >-
+          {{ pqc_before | pqc_report_model(pqc_summaries, pqc_all_proofs,
+               {'validation': pqc_val.stdout_lines | default([]),
+                'pack': 'pack-' ~ pqc_run_id,
+                'manifest_files': ((pqc_manifest.stdout_lines | default([])) or ['?']) | last | trim,
+                'signature': (pqc_sigcheck.stdout | default('') | trim) or 'verification failed',
+                'algorithm': pqc_evidence_algorithm | upper | replace('MLDSA', 'ML-DSA-')},
+               {'org': pqc_org_name, 'profile': pqc_profile, 'run_id': pqc_run_id,
+                'generated_at': pqc_generated_at, 'title': 'Post-Quantum Readiness Proof'}) }}
+
+    - name: Copy the report into the pack and archive it
+      ansible.builtin.shell: |
+        cp "{{ pqc_evidence_dir }}/report.html" "{{ pack }}/report.html"
+        tar -czf "{{ pqc_evidence_dir }}/pqc-evidence-{{ pqc_run_id }}.tar.gz" -C "{{ pqc_evidence_dir }}" "pack-{{ pqc_run_id }}"
+      changed_when: true
+
+    - name: The proof
+      ansible.builtin.debug:
+        msg: >-
+          {{ ['PQC PROOF | run ' ~ pqc_run_id, ''] + (pqc_all_proofs | pqc_proof_console) + ['']
+             + (pqc_before | pqc_score_lines(pqc_summaries))
+             + ['', 'Report:        ' ~ pqc_evidence_dir ~ '/report.html',
+                'Evidence pack: ' ~ pqc_evidence_dir ~ '/pqc-evidence-' ~ pqc_run_id ~ '.tar.gz',
+                'Auditor check: cd ' ~ pack ~ ' && openssl dgst -verify signing.pub.pem -signature MANIFEST.sha256.sig MANIFEST.sha256'] }}

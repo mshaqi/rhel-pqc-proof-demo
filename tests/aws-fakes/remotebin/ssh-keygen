@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+echo "ssh-keygen $*" >> "$SIM/remote.log"
+case "$*" in *-R*) exit 0;; esac
+f=""; while [ $# -gt 0 ]; do [ "$1" = -f ] && f="$2"; shift; done
+mkdir -p "$(dirname "$f")"; echo PRIV > "$f"; echo "ssh-ed25519 AAAACTRLKEY ec2-user@ctrl" > "$f.pub"

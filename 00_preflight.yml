@@ -1,0 +1,222 @@
+---
+# PREFLIGHT: checks the lab before the first run (about 1 minute). Changes nothing.
+#   ansible-playbook 00_preflight.yml
+
+- name: "PREFLIGHT 1/3 | Control node"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: OpenSSL version
+      ansible.builtin.command: openssl version
+      register: pf_ossl
+      changed_when: false
+      failed_when: false
+
+    - name: OpenSSL post-quantum algorithms (ML-KEM, ML-DSA)
+      ansible.builtin.shell: openssl list -kem-algorithms; openssl list -signature-algorithms
+      register: pf_algs
+      changed_when: false
+      failed_when: false
+
+    - name: OpenSSH client key-exchange methods
+      ansible.builtin.command: ssh -Q kex
+      register: pf_kex
+      changed_when: false
+      failed_when: false
+
+    - name: Crypto policy of the control node
+      ansible.builtin.command: update-crypto-policies --show
+      register: pf_pol
+      changed_when: false
+      failed_when: false
+
+    - name: Post-quantum algorithms in the control node's active policy
+      ansible.builtin.command: grep -c -E 'MLKEM|MLDSA' /etc/crypto-policies/state/CURRENT.pol
+      register: pf_polpq
+      changed_when: false
+      failed_when: false
+
+    - name: Locate the crypto_policies system role
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/share/ansible/collections/ansible_collections/redhat/rhel_system_roles/roles/crypto_policies
+        - "{{ lookup('env', 'HOME') }}/.ansible/collections/ansible_collections/redhat/rhel_system_roles/roles/crypto_policies"
+      register: pf_role
+
+    - name: Passwordless sudo on the control node (for scanning it as the reference host)
+      ansible.builtin.command: sudo -n true
+      register: pf_sudo
+      changed_when: false
+      failed_when: false
+
+    - name: OpenSSL PQC self-test (ML-DSA CA, CSR, dual-certificate handshake, ML-DSA signing)
+      ansible.builtin.command: bash {{ pqc_kit_dir }}/files/pqc_selftest.sh
+      register: pf_selftest
+      changed_when: false
+      failed_when: false
+
+    - name: Python jsonschema (optional, full CycloneDX schema validation)
+      ansible.builtin.command: python3 -c "import jsonschema"
+      register: pf_js
+      changed_when: false
+      failed_when: false
+
+    - name: Official CycloneDX 1.6 schema files (optional)
+      ansible.builtin.stat:
+        path: "{{ pqc_kit_dir }}/files/schema/bom-1.6.schema.json"
+      register: pf_schema
+
+    - name: Evaluate control node checks
+      ansible.builtin.set_fact:
+        pf_results:
+          - host: control
+            check: Ansible core 2.14 or later
+            status: "{{ 'PASS' if ansible_version.full is version('2.14', '>=') else 'FAIL' }}"
+            detail: "ansible-core {{ ansible_version.full }}"
+            fix: sudo dnf install -y ansible-core
+          - host: control
+            check: OpenSSL 3.5+ with ML-KEM and ML-DSA (the proof client)
+            status: "{{ 'PASS' if (pf_algs.stdout | default('') is search('ML-KEM', ignorecase=True) and pf_algs.stdout | default('') is search('ML-DSA', ignorecase=True)) else 'FAIL' }}"
+            detail: "{{ pf_ossl.stdout | default('openssl not found') }}"
+            fix: Use RHEL 10.1 or later as the control node
+          - host: control
+            check: PQC self-test (every OpenSSL step of the demo, about 5 s)
+            status: "{{ 'PASS' if pf_selftest.rc | default(1) == 0 else 'FAIL' }}"
+            detail: "{{ (pf_selftest.stdout_lines | default([])) | select('search', 'FAIL') | list | first | default((pf_selftest.stdout_lines | default(['not run'])) | last) | trim }}"
+            fix: "Run: bash files/pqc_selftest.sh   (shows the failing step)"
+          - host: control
+            check: OpenSSH client offers mlkem768x25519-sha256
+            status: "{{ 'PASS' if 'mlkem768x25519-sha256' in (pf_kex.stdout_lines | default([])) else 'WARN' }}"
+            detail: "{{ 'available' if 'mlkem768x25519-sha256' in (pf_kex.stdout_lines | default([])) else 'not offered: the SSH proof cannot pass' }}"
+            fix: Use RHEL 10.1 or later as the control node
+          - host: control
+            check: Control node crypto policy has PQC enabled
+            status: "{{ 'PASS' if (pf_polpq.stdout | default('0') | int) > 0 else 'WARN' }}"
+            detail: "{{ pf_pol.stdout | default('unknown') }}"
+            fix: sudo update-crypto-policies --set DEFAULT   (RHEL 10.1+ default includes PQC)
+          - host: control
+            check: crypto_policies RHEL system role installed
+            status: "{{ 'PASS' if (pf_role.results | selectattr('stat.exists') | list | length) > 0 else 'FAIL' }}"
+            detail: "{{ (pf_role.results | selectattr('stat.exists') | map(attribute='item') | list + ['not found']) | first }}"
+            fix: sudo dnf install -y rhel-system-roles
+          - host: control
+            check: Passwordless sudo on the control node (reference scan)
+            status: "{{ 'PASS' if pf_sudo.rc == 0 else 'WARN' }}"
+            detail: "{{ 'ok' if pf_sudo.rc == 0 else 'sudo asks for a password' }}"
+            fix: Run playbooks with -K, or remove 'ctrl' from [pqc_reference] in inventory.ini
+          - host: control
+            check: CBOM validation tools (optional)
+            status: "{{ 'PASS' if pf_js.rc == 0 and pf_schema.stat.exists else 'INFO' }}"
+            detail: >-
+              python3-jsonschema {{ 'found' if pf_js.rc == 0 else 'missing (sudo dnf install -y python3-jsonschema)' }};
+              official CycloneDX schema {{ 'found' if pf_schema.stat.exists else 'not downloaded (files/get-cyclonedx-schemas.sh)' }};
+              the built-in structural check always runs
+
+- name: "PREFLIGHT 2/3 | Target hosts"
+  hosts: pqc_targets
+  become: true
+  gather_facts: true
+  tasks:
+    - name: OpenSSL and its post-quantum algorithms
+      ansible.builtin.shell: openssl version; openssl list -kem-algorithms; openssl list -signature-algorithms
+      register: pf_t_algs
+      changed_when: false
+      failed_when: false
+
+    - name: Crypto policy and available subpolicies
+      ansible.builtin.shell: update-crypto-policies --show; ls /usr/share/crypto-policies/policies/modules/
+      register: pf_t_pol
+      changed_when: false
+      failed_when: false
+
+    - name: OpenSSH key-exchange methods compiled in
+      ansible.builtin.command: ssh -Q kex
+      register: pf_t_kex
+      changed_when: false
+      failed_when: false
+
+    - name: nginx installed or installable
+      ansible.builtin.shell: rpm -q nginx || dnf -q list --available nginx
+      register: pf_t_nginx
+      changed_when: false
+      failed_when: false
+
+    - name: Is something other than nginx already on the demo TLS port?
+      ansible.builtin.shell: ss -Htlnp 'sport = :{{ pqc_tls_port }}'
+      register: pf_t_port
+      changed_when: false
+      failed_when: false
+
+    - name: Evaluate target checks
+      vars:
+        rhel_ver: "{{ ansible_facts['distribution_version'] | default('0') }}"
+        is_rhel: "{{ ansible_facts['distribution'] | default('') == 'RedHat' }}"
+        supported: "{{ (rhel_ver is version('9.7', '>=') and rhel_ver is version('10', '<')) or rhel_ver is version('10.1', '>=') }}"
+      ansible.builtin.set_fact:
+        pf_results:
+          - host: "{{ inventory_hostname }}"
+            check: SSH + sudo from the control node
+            status: PASS
+            detail: "connected as {{ ansible_user | default(lookup('env', 'USER')) }}, become works"
+          - host: "{{ inventory_hostname }}"
+            check: RHEL 9.7+ or RHEL 10.1+
+            status: "{{ 'PASS' if (is_rhel | bool and supported | bool) else ('WARN' if is_rhel | bool else 'FAIL') }}"
+            detail: "{{ ansible_facts['distribution'] | default('?') }} {{ rhel_ver }}"
+            fix: Older releases are only reported as 'upgrade required'. Use RHEL 9.7+ or 10.1+ for the full demo.
+          - host: "{{ inventory_hostname }}"
+            check: OpenSSL with ML-KEM and ML-DSA
+            status: "{{ 'PASS' if (pf_t_algs.stdout | default('') is search('ML-KEM', ignorecase=True) and pf_t_algs.stdout | default('') is search('ML-DSA', ignorecase=True)) else 'WARN' }}"
+            detail: "{{ (pf_t_algs.stdout_lines | default(['openssl not found'])) | first }}"
+            fix: RHEL 9.7+ ships OpenSSL 3.5
+          - host: "{{ inventory_hostname }}"
+            check: PQ / NO-PQ crypto subpolicies available
+            status: "{{ 'PASS' if (pf_t_pol.stdout | default('') is search('PQ.pmod')) else 'WARN' }}"
+            detail: "current policy {{ (pf_t_pol.stdout_lines | default(['?'])) | first }}"
+            fix: RHEL 9.7+ provides PQ.pmod; RHEL 10.1+ provides NO-PQ.pmod
+          - host: "{{ inventory_hostname }}"
+            check: OpenSSH supports mlkem768x25519-sha256 (SSH proof)
+            status: "{{ 'PASS' if 'mlkem768x25519-sha256' in (pf_t_kex.stdout_lines | default([])) else 'INFO' }}"
+            detail: "{{ 'supported' if 'mlkem768x25519-sha256' in (pf_t_kex.stdout_lines | default([])) else 'not in this OpenSSH build: the SSH proof will show WARN (RHEL 9.7). RHEL 9.8+ and 10.x have it.' }}"
+          - host: "{{ inventory_hostname }}"
+            check: nginx available from the configured repositories
+            status: "{{ 'PASS' if pf_t_nginx.rc == 0 else 'FAIL' }}"
+            detail: "{{ (pf_t_nginx.stdout_lines | default(['not found'])) | first | default('not found') }}"
+            fix: Register the host (subscription-manager register) so AppStream is available
+          - host: "{{ inventory_hostname }}"
+            check: Port {{ pqc_tls_port }} free or used by nginx
+            status: "{{ 'PASS' if (pf_t_port.stdout | default('') == '' or 'nginx' in pf_t_port.stdout | default('')) else 'FAIL' }}"
+            detail: "{{ pf_t_port.stdout_lines | default([]) | first | default('free') }}"
+            fix: Stop the service on that port or set pqc_tls_port in group_vars/all.yml
+
+- name: "PREFLIGHT 3/3 | Summary"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Collect results
+      ansible.builtin.set_fact:
+        pf_all: >-
+          {{ (hostvars['localhost']['pf_results'] | default([]))
+             + (groups['pqc_targets'] | default([]) | map('extract', hostvars, 'pf_results') | select('defined') | flatten) }}
+        pf_missing_count: >-
+          {{ groups['pqc_targets'] | default([]) | map('extract', hostvars, 'pf_results') | select('undefined') | list | length }}
+
+    - name: Preflight report
+      ansible.builtin.debug:
+        msg: "{{ pf_all | pqc_preflight_table('PREFLIGHT  rhel-pqc-proof-demo') }}"
+
+    - name: Unreachable targets
+      ansible.builtin.debug:
+        msg: "Could not check {{ item }}: fix SSH key access and passwordless sudo first (README step 2)."
+      loop: "{{ groups['pqc_targets'] | default([]) }}"
+      when: hostvars[item]['pf_results'] is not defined
+
+    - name: Stop if the lab is not ready
+      ansible.builtin.assert:
+        that:
+          - pf_all | selectattr('status', 'equalto', 'FAIL') | list | length == 0
+          - pf_missing_count | int == 0
+        fail_msg: "Fix the FAIL items above, then run 00_preflight.yml again."
+        success_msg: "Lab is ready. Next: ansible-playbook 01_setup_lab.yml"

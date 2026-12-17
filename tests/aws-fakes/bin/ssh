@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# fake ssh: runs the remote command in a sandbox HOME per host
+echo "ssh $*" >> "$SIM/ssh.log"
+host=""; cmd=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -F|-o|-L|-W|-i|-J) shift 2;;
+    -t|-N|-q|-v) shift;;
+    -*) shift;;
+    *) if [ -z "$host" ]; then host="$1"; shift; else cmd=("$@"); break; fi;;
+  esac
+done
+[ -n "$SSH_DOWN" ] && [ "$host" = pqc-ctrl ] && exit 255
+case "$host" in
+  pqc-ctrl) H="$SIM/ctrl";; pqc-app1) H="$SIM/app1";;
+  *) [ "${cmd[*]}" = "true" ] && exit 0; echo "nested ssh $host ${cmd[*]}" >> "$SIM/ssh.log"; exit 0;;
+esac
+c="${cmd[*]}"
+case "$c" in *"exec bash -l"*|"") echo "[interactive $host: $c]"; exit 0;; esac
+c="${c//\/var\/lib\/pqc-lab-ready/$H/ready}"
+c="${c//\/usr\/share\/ansible\/collections\/ansible_collections\/redhat\/rhel_system_roles/$H/rsr}"
+c="${c//\/etc\/redhat-release/$H/redhat-release}"
+cd "$H" && HOME="$H" PATH="$SIM/remotebin:$PATH" bash -c "$c"

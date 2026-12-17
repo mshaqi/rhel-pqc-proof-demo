@@ -1,0 +1,59 @@
+---
+# RESET: return the lab to the "before" state so the demo can run again (about 1 minute).
+#   ansible-playbook 99_reset.yml                               # keep CAs, clear evidence
+#   ansible-playbook 99_reset.yml -e pqc_reset_pki=true         # also delete the PQC CA and signing key
+#   ansible-playbook 99_reset.yml -e pqc_restore_original=true  # put back the policy found before setup
+
+- name: "RESET 1/2 | Targets back to the classical before state"
+  hosts: pqc_targets
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Classical before state
+      ansible.builtin.include_tasks: tasks/before_state.yml
+      when: not (pqc_restore_original | default(false) | bool)
+
+    - name: Read the policy recorded before setup
+      ansible.builtin.slurp:
+        src: /etc/pqc-demo/original-policy
+      register: reset_orig
+      when: pqc_restore_original | default(false) | bool
+
+    - name: Restore the original policy with the RHEL system role
+      ansible.builtin.include_role:
+        name: "{{ pqc_crypto_policies_role }}"
+      vars:
+        crypto_policies_policy: "{{ reset_orig.content | b64decode | trim }}"
+        crypto_policies_reload: true
+        crypto_policies_reboot_ok: false
+      when: pqc_restore_original | default(false) | bool
+
+- name: "RESET 2/2 | Control node: clear evidence"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Remove evidence from previous runs
+      ansible.builtin.file:
+        path: "{{ pqc_evidence_dir }}"
+        state: absent
+
+    - name: Remove the PQC CA, issued PQ certificates and the evidence signing key
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ pqc_pki_dir }}/pqc-ca"
+        - "{{ pqc_pki_dir }}/evidence"
+        - "{{ pqc_pki_dir }}/trust-bundle.pem"
+      when: pqc_reset_pki | default(false) | bool
+
+    - name: Recreate the evidence folder
+      ansible.builtin.file:
+        path: "{{ pqc_evidence_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Ready
+      ansible.builtin.debug:
+        msg: "Lab reset to the before state. Run the demo again with ./demo.sh"

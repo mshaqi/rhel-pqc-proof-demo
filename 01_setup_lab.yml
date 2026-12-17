@@ -1,0 +1,69 @@
+---
+# SETUP (run once, about 2 minutes): builds the demo's "before" state.
+#   * control node: a classical RSA "legacy" CA, like most agencies run today
+#   * targets: nginx serving an agency app with an RSA certificate, PQC off
+#   ansible-playbook 01_setup_lab.yml
+
+- name: "SETUP 1/2 | Control node: classical (RSA) legacy CA"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Folders for PKI and evidence
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ pqc_pki_dir }}/legacy-ca"
+        - "{{ pqc_pki_dir }}/issued"
+        - "{{ pqc_evidence_dir }}"
+
+    - name: Create the legacy issuing CA (RSA-2048)
+      ansible.builtin.command:
+        cmd: >-
+          openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650
+          -subj "/O={{ pqc_org_name }}/CN={{ pqc_org_name }} Legacy Issuing CA"
+          -addext "basicConstraints=critical,CA:TRUE"
+          -addext "keyUsage=critical,keyCertSign,cRLSign"
+          -keyout {{ pqc_pki_dir }}/legacy-ca/ca.key
+          -out {{ pqc_pki_dir }}/legacy-ca/ca.crt
+        creates: "{{ pqc_pki_dir }}/legacy-ca/ca.crt"
+
+    - name: Protect the CA key
+      ansible.builtin.file:
+        path: "{{ pqc_pki_dir }}/legacy-ca/ca.key"
+        mode: "0600"
+
+- name: "SETUP 2/2 | Targets: agency web service with a classical identity"
+  hosts: pqc_targets
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Install nginx (the agency web service in this demo)
+      ansible.builtin.dnf:
+        name: nginx
+        state: present
+
+    - name: Is firewalld running?
+      ansible.builtin.command: systemctl is-active firewalld
+      register: setup_fw
+      changed_when: false
+      failed_when: false
+
+    - name: Open HTTPS so the control node can probe the service
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - firewall-cmd --permanent --add-service=https
+        - firewall-cmd --reload
+      when: setup_fw.stdout | default('') == 'active'
+      changed_when: true
+
+    - name: Build the classical "before" state
+      ansible.builtin.include_tasks: tasks/before_state.yml
+
+    - name: Setup complete
+      ansible.builtin.debug:
+        msg:
+          - "{{ inventory_hostname }} is ready: nginx on port {{ pqc_tls_port }} with an RSA-2048 certificate, crypto policy {{ pqc_before_policy }}."
+          - "Next: ansible-playbook 10_discover.yml   (or ./demo.sh)"

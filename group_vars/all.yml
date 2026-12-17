@@ -1,0 +1,72 @@
+---
+# ===========================================================================
+# rhel-pqc-proof-demo settings. The defaults work for the two-VM lab.
+# ===========================================================================
+
+# Name used in CA subjects and on the report
+pqc_org_name: "Agency"
+
+# nist  = hybrid ML-KEM key exchange + ML-DSA-65 server identity (default)
+# cnsa2 = ML-DSA-87 server identity, and the CNSA 2.0 parameter check becomes a gate
+pqc_profile: nist
+
+# --- demo service on the target hosts ---------------------------------------
+pqc_tls_port: 443
+pqc_web_root: /usr/share/nginx/html/pqc-demo
+pqc_cert_dir: /etc/pki/nginx
+pqc_key_dir: /etc/pki/nginx/private
+pqc_identity_ports: "{{ [pqc_tls_port] }}"    # where the demo deploys a PQ identity
+pqc_verify_ports: "{{ [pqc_tls_port] }}"      # where the proof clients run
+
+# --- control node folders (inside this kit) ---------------------------------
+pqc_kit_dir: "{{ playbook_dir }}"
+pqc_evidence_dir: "{{ playbook_dir }}/evidence"
+pqc_pki_dir: "{{ playbook_dir }}/pki"
+
+# --- discovery ---------------------------------------------------------------
+pqc_cert_paths:
+  - /etc/pki/tls/certs
+  - /etc/pki/nginx
+  - /etc/pki/ca-trust/source/anchors
+pqc_sbom_scope: crypto            # crypto = crypto providers + consumers, full = every RPM
+pqc_probe_skip_ports: [22, 25, 53, 80, 111, 2049, 5355]
+pqc_probe_timeout: 6
+
+# --- remediation ---------------------------------------------------------------
+pqc_crypto_policies_role: redhat.rhel_system_roles.crypto_policies
+pqc_leaf_days: 90
+pqc_leaf_algorithm: "{{ 'mldsa87' if pqc_profile == 'cnsa2' else 'mldsa65' }}"
+pqc_ca_algorithm: mldsa87
+pqc_evidence_algorithm: mldsa87
+
+# --- how probes reach each host -------------------------------------------------
+pqc_address: "{{ ansible_host | default(inventory_hostname) }}"
+
+# --- OpenSSL 3.5 group and signature-algorithm names (RHEL 10 "Securing networks") ---
+pqc_groups_hybrid: "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024"
+pqc_groups_classical: "X25519:secp256r1:secp384r1"
+pqc_sigalgs_pq: "mldsa65:mldsa87:mldsa44"
+pqc_sigalgs_classical: "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha256:ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ed25519"
+
+# Discovery: no trust anchors, just observe what each server negotiates
+pqc_discovery_probes:
+  - {name: default}
+  - {name: pq-kex, groups: "{{ pqc_groups_hybrid }}"}
+  - {name: pq-auth, sigalgs: "{{ pqc_sigalgs_pq }}"}
+  - {name: classical, groups: "{{ pqc_groups_classical }}", sigalgs: "{{ pqc_sigalgs_classical }}"}
+
+# Verification: strict clients that check the chain and the host name or IP
+pqc_verify_probes:
+  - {name: default-client, cafile: "{{ pqc_pki_dir }}/trust-bundle.pem", strict: true}
+  - {name: pq-client, groups: "{{ pqc_groups_hybrid }}", sigalgs: "{{ pqc_sigalgs_pq }}", cafile: "{{ pqc_pki_dir }}/pqc-ca/ca.crt", strict: true}
+  - {name: legacy-client, groups: "{{ pqc_groups_classical }}", sigalgs: "{{ pqc_sigalgs_classical }}", cafile: "{{ pqc_pki_dir }}/legacy-ca/ca.crt", strict: true}
+  - {name: cnsa2, groups: "SecP384r1MLKEM1024", sigalgs: "mldsa87", cafile: "{{ pqc_pki_dir }}/pqc-ca/ca.crt", strict: true}
+
+# Subject Alternative Names for issued server certificates (needs gathered facts)
+pqc_san: >-
+  {{ (['DNS:' ~ inventory_hostname]
+      + (['IP:' ~ pqc_address] if (pqc_address is regex('^[0-9.]+$') or ':' in pqc_address) else ['DNS:' ~ pqc_address])
+      + (['DNS:' ~ ansible_facts['fqdn']] if (ansible_facts['fqdn'] | default('localhost')) not in ['localhost', 'localhost.localdomain'] else [])
+      + (['DNS:' ~ ansible_facts['hostname']] if (ansible_facts['hostname'] | default('localhost')) not in ['localhost'] else [])
+      + (['IP:' ~ ansible_facts['default_ipv4']['address']] if (ansible_facts['default_ipv4'] | default({})).get('address') else []))
+     | unique | join(',') }}

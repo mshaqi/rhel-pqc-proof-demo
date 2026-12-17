@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo "app1.pqc.lab ssh-ed25519 AAAAHOST"

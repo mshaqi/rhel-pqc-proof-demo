@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+echo "ansible $*" >> "$SIM/remote.log"
+case "$*" in *--version*) echo "ansible [core 2.16.14]";; *) echo "app1 | SUCCESS => {\"ping\": \"pong\"}";; esac

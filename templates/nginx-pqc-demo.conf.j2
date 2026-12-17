@@ -1,0 +1,23 @@
+# Managed by rhel-pqc-proof-demo. Identity: {{ 'RSA + ML-DSA (dual certificate)' if pqc_dual | bool else 'RSA only (classical)' }}
+# Key-exchange groups and signature algorithms come from the system-wide crypto
+# policy (update-crypto-policies), so this file never lists algorithms.
+server {
+    listen       {{ pqc_tls_port }} ssl;
+    server_name  {{ inventory_hostname }} _;
+    root         {{ pqc_web_root }};
+
+    # Classical identity: browsers and legacy clients
+    ssl_certificate     {{ pqc_cert_dir }}/{{ inventory_hostname }}-rsa.crt;
+    ssl_certificate_key {{ pqc_key_dir }}/{{ inventory_hostname }}-rsa.key;
+{% if pqc_dual | bool %}
+    # Post-quantum identity: OpenSSL picks it for clients that offer ML-DSA
+    ssl_certificate     {{ pqc_cert_dir }}/{{ inventory_hostname }}-mldsa.crt;
+    ssl_certificate_key {{ pqc_key_dir }}/{{ inventory_hostname }}-mldsa.key;
+{% endif %}
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         PROFILE=SYSTEM;
+
+    location / {
+        index index.html;
+    }
+}

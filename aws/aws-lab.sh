@@ -1,0 +1,684 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# aws-lab.sh - builds the two-VM rhel-pqc-proof-demo lab on AWS, ready for
+# you to run the demo steps yourself (./demo.sh preflight, setup, demo).
+#
+# Run it from your laptop (AWS CLI v2 configured) or from AWS CloudShell,
+# inside the extracted kit:   ./aws/aws-lab.sh up
+#
+#   up        create or update the lab and install everything (about 12 min), then run "check"
+#   check     validate every part of the lab, step by step (read-only)
+#   ssh       log in to ctrl, in the kit folder
+#   app1      log in to app1 (through ctrl)
+#   tunnel    forward localhost:8088 to ctrl for ./demo.sh report
+#   report    copy the latest evidence report to ./pqc-report.html
+#   status    show the instances and their state
+#   stop      stop both instances (no compute charges while stopped)
+#   start     start them again
+#   clean     delete EVERYTHING the lab created in this region (stacks, VMs, disks, network,
+#             key pairs, local lab files), then verify nothing is left. Works without the key.
+#             "down" does the same.
+#
+# Settings (environment variables, all optional):
+#   AWS_REGION / AWS_PROFILE   which account and region (default: your CLI config, else us-east-1)
+#   PQC_APP1_OS=10|9           RHEL major for app1 (default 10; 9 picks the newest 9.8+)
+#   PQC_STACK=pqc-demo-lab     CloudFormation stack name
+#   PQC_ADMIN_CIDR=1.2.3.4/32  who may SSH to ctrl (default: your current public IP)
+#   PQC_CTRL_AMI / PQC_APP1_AMI  use these AMI IDs instead of looking them up
+#   PQC_ASSUME_YES=1           do not ask before deleting in "clean"
+#   PQC_STATE_DIR=~/.pqc-demo-lab  where the lab's SSH key and settings are kept
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+KIT="$(cd "$HERE/.." && pwd)"
+STACK="${PQC_STACK:-pqc-demo-lab}"
+APP1_OS="${PQC_APP1_OS:-10}"
+REDHAT_OWNER=309956199498          # Red Hat's AWS account for official RHEL AMIs
+CTRL_IP_PRIV=10.42.1.10
+APP1_IP_PRIV=10.42.1.11
+REMOTE_KIT=rhel-pqc-proof-demo
+PROJECT_TAG=rhel-pqc-proof-demo     # every AWS resource the lab creates carries Project=<this>
+
+B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; D=$'\e[2m'; O=$'\e[0m'
+[ -t 1 ] || { B=; G=; Y=; R=; D=; O=; }
+say()  { printf '%s==>%s %s\n' "$B" "$O" "$*"; }
+ok()   { printf '    %sOK%s  %s\n' "$G" "$O" "$*"; }
+warn() { printf '    %sWARN%s %s\n' "$Y" "$O" "$*"; }
+die()  { printf '%sERROR:%s %s\n' "$R" "$O" "$*" >&2; exit 1; }
+
+# --- region, state ----------------------------------------------------------
+REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-}}"
+if [ -z "$REGION" ] && command -v aws >/dev/null 2>&1; then
+  REGION="$(aws configure get region 2>/dev/null || true)"
+fi
+REGION="${REGION:-us-east-1}"
+# Lab state (the SSH private key, ssh_config, known_hosts) lives in your home folder, outside the kit,
+# so replacing or deleting the kit folder never loses access to the lab.
+STATE_ROOT="${PQC_STATE_DIR:-$HOME/.pqc-demo-lab}"
+STATE="$STATE_ROOT/$STACK-$REGION"
+if [ -d "$HERE/.state/$STACK-$REGION" ] && [ ! -d "$STATE" ]; then   # move state from older kit versions
+  mkdir -p "$STATE_ROOT" && chmod 700 "$STATE_ROOT" && mv "$HERE/.state/$STACK-$REGION" "$STATE"
+fi
+KEY_NAME="$STACK-$REGION"
+KEY_FILE="$STATE/$KEY_NAME.pem"
+SSH_CFG="$STATE/ssh_config"
+
+awsr() { aws --region "$REGION" "$@"; }
+tildify() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
+
+need_tools() {
+  local t missing=""
+  for t in aws ssh tar curl; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+  [ -z "$missing" ] || die "missing tools:$missing (CloudShell has all of them)"
+  aws --version 2>&1 | grep -q '^aws-cli/2' || warn "AWS CLI v2 is recommended ($(aws --version 2>&1 | cut -d' ' -f1))"
+}
+
+whoami_aws() {
+  local who
+  who="$(awsr sts get-caller-identity --query Arn --output text 2>&1)" \
+    || die "AWS credentials are not working: $who
+       Laptop: run 'aws configure' (or set AWS_PROFILE). CloudShell: already signed in."
+  ok "AWS identity: $who"
+  ok "Region: $REGION   Stack: $STACK"
+}
+
+stack_out() {  # stack_out <OutputKey>
+  awsr cloudformation describe-stacks --stack-name "$STACK" \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text 2>/dev/null || true
+}
+
+stack_exists() {
+  awsr cloudformation describe-stacks --stack-name "$STACK" >/dev/null 2>&1
+}
+
+ctrl_public_ip() {  # read live: the public IP changes after stop/start
+  local id
+  id="$(stack_out CtrlInstanceId)"
+  [ -n "$id" ] && [ "$id" != "None" ] || die "stack $STACK not found in $REGION. Run: ./aws/aws-lab.sh up"
+  awsr ec2 describe-instances --instance-ids "$id" \
+    --query 'Reservations[0].Instances[0].PublicIpAddress' --output text
+}
+
+write_ssh_config() {  # write_ssh_config <ctrl public ip>
+  mkdir -p "$STATE"
+  cat > "$SSH_CFG" <<EOF
+# Generated by aws-lab.sh for stack $STACK in $REGION
+Host pqc-ctrl
+  HostName $1
+  User ec2-user
+  IdentityFile "$KEY_FILE"
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+  UserKnownHostsFile "$STATE/known_hosts"
+  ServerAliveInterval 30
+  ConnectTimeout 10
+
+Host pqc-app1
+  HostName $APP1_IP_PRIV
+  User ec2-user
+  IdentityFile "$KEY_FILE"
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+  UserKnownHostsFile "$STATE/known_hosts"
+  ServerAliveInterval 30
+  ConnectTimeout 10
+  ProxyCommand ssh -F "$SSH_CFG" -W %h:%p pqc-ctrl
+EOF
+}
+
+sshc() { ssh -F "$SSH_CFG" "$@"; }
+
+sync_admin_cidr() {
+  # Your public IP changes between sessions (CloudShell, home networks, VPN).
+  # If it no longer matches the SSH rule on ctrl, update the rule through the stack.
+  admin_cidr >/dev/null
+  local sg cur
+  sg="$(awsr cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id CtrlSecurityGroup \
+        --query StackResourceDetail.PhysicalResourceId --output text)"
+  cur="$(awsr ec2 describe-security-groups --group-ids "$sg" --query 'SecurityGroups[0].IpPermissions[0].IpRanges[0].CidrIp' --output text)"
+  [ "$cur" = "$ADMIN_CIDR" ] && return 0
+  warn "your public IP changed ($cur -> $ADMIN_CIDR); updating the SSH rule on ctrl (about 30 seconds)"
+  awsr cloudformation update-stack --stack-name "$STACK" --use-previous-template \
+    --parameters "ParameterKey=AdminCidr,ParameterValue=$ADMIN_CIDR" \
+      ParameterKey=CtrlAmiId,UsePreviousValue=true ParameterKey=App1AmiId,UsePreviousValue=true \
+      ParameterKey=CtrlRootDevice,UsePreviousValue=true ParameterKey=App1RootDevice,UsePreviousValue=true \
+      ParameterKey=KeyName,UsePreviousValue=true ParameterKey=CtrlInstanceType,UsePreviousValue=true \
+      ParameterKey=App1InstanceType,UsePreviousValue=true >/dev/null
+  awsr cloudformation wait stack-update-complete --stack-name "$STACK"
+  ok "SSH rule now allows $ADMIN_CIDR"
+}
+
+ensure_ssh_config() {
+  [ -f "$KEY_FILE" ] || die "the lab's private key is not at $(tildify "$KEY_FILE"), so this machine cannot log in.
+       If you built the lab elsewhere (laptop or another CloudShell region), run this there, or copy the key here.
+       If the key is lost: ./aws/aws-lab.sh clean, then ./aws/aws-lab.sh up (a fresh lab, about 12 minutes)."
+  local ip; ip="$(ctrl_public_ip)"
+  [ -n "$ip" ] && [ "$ip" != "None" ] || die "ctrl has no public IP. Is it stopped? Run: ./aws/aws-lab.sh start"
+  sync_admin_cidr
+  write_ssh_config "$ip"
+  sshc -o BatchMode=yes -o ConnectTimeout=15 pqc-ctrl true 2>/dev/null \
+    || die "cannot reach ctrl at $ip on SSH. Check: ./aws/aws-lab.sh status (is it running?). If you are on a VPN, set PQC_ADMIN_CIDR to the VPN's public IP/32."
+}
+
+# --- AMI lookup -------------------------------------------------------------
+# Picks the newest Red Hat pay-as-you-go (Hourly2) x86_64 AMI with major.minor
+# at or above the minimum, ignoring BETA images.
+find_ami() {  # find_ami <major> <min_minor>
+  local major="$1" min="$2" rows
+  rows="$(awsr ec2 describe-images --owners "$REDHAT_OWNER" \
+      --filters "Name=name,Values=RHEL-${major}.*_HVM-*" "Name=architecture,Values=x86_64" \
+                "Name=state,Values=available" \
+      --query 'Images[].[CreationDate,ImageId,Name]' --output text)" || return 1
+  printf '%s\n' "$rows" | awk -v maj="$major" -v min="$min" -F'\t' '
+    $3 ~ /BETA|Beta|beta/ { next }
+    $3 !~ /Hourly2/      { next }
+    { split($3, a, /[-_]/); split(a[2], v, ".")
+      if (v[1] == maj && v[2] + 0 >= min) printf "%04d\t%s\t%s\t%s\n", v[2], $1, $2, $3 }' \
+    | sort | tail -n 1 | cut -f2-
+}
+
+ami_root_device() {
+  awsr ec2 describe-images --image-ids "$1" --query 'Images[0].RootDeviceName' --output text
+}
+
+stack_param() {  # stack_param <ParameterKey>
+  awsr cloudformation describe-stacks --stack-name "$STACK" \
+    --query "Stacks[0].Parameters[?ParameterKey=='$1'].ParameterValue" --output text 2>/dev/null || true
+}
+
+pick_amis() {
+  local row
+  # An existing lab keeps its AMIs: a new AMI ID would make CloudFormation replace the instances.
+  if stack_exists && [ -z "${PQC_CTRL_AMI:-}${PQC_APP1_AMI:-}" ] \
+     && [ "$(awsr cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text)" != ROLLBACK_COMPLETE ]; then
+    CTRL_AMI="$(stack_param CtrlAmiId)"; APP1_AMI="$(stack_param App1AmiId)"
+    CTRL_ROOT="$(stack_param CtrlRootDevice)"; APP1_ROOT="$(stack_param App1RootDevice)"
+    ok "existing lab found; keeping its AMIs ($CTRL_AMI, $APP1_AMI)"
+    return
+  fi
+  if [ -n "${PQC_CTRL_AMI:-}" ]; then CTRL_AMI="$PQC_CTRL_AMI"; CTRL_AMI_NAME="(set by PQC_CTRL_AMI)"
+  else
+    row="$(find_ami 10 1)"
+    [ -n "$row" ] || die "no RHEL 10.1+ pay-as-you-go AMI found in $REGION. Set PQC_CTRL_AMI=ami-... to choose one."
+    CTRL_AMI="$(printf '%s' "$row" | cut -f2)"; CTRL_AMI_NAME="$(printf '%s' "$row" | cut -f3)"
+  fi
+  if [ -n "${PQC_APP1_AMI:-}" ]; then APP1_AMI="$PQC_APP1_AMI"; APP1_AMI_NAME="(set by PQC_APP1_AMI)"
+  else
+    case "$APP1_OS" in
+      10) row="$(find_ami 10 1)" ;;
+      9)  row="$(find_ami 9 8)"
+          if [ -z "$row" ]; then
+            row="$(find_ami 9 7)"
+            [ -z "$row" ] || warn "no RHEL 9.8+ AMI yet; using 9.7 (its OpenSSH has no ML-KEM, so the SSH proof shows WARN)"
+          fi ;;
+      *)  die "PQC_APP1_OS must be 10 or 9" ;;
+    esac
+    [ -n "$row" ] || die "no suitable RHEL $APP1_OS AMI found in $REGION. Set PQC_APP1_AMI=ami-... to choose one."
+    APP1_AMI="$(printf '%s' "$row" | cut -f2)"; APP1_AMI_NAME="$(printf '%s' "$row" | cut -f3)"
+  fi
+  CTRL_ROOT="$(ami_root_device "$CTRL_AMI")"; APP1_ROOT="$(ami_root_device "$APP1_AMI")"
+  ok "ctrl AMI: $CTRL_AMI  $CTRL_AMI_NAME"
+  ok "app1 AMI: $APP1_AMI  $APP1_AMI_NAME"
+}
+
+# --- steps of "up" ----------------------------------------------------------
+ensure_key_pair() {
+  mkdir -p "$STATE_ROOT" "$STATE"; chmod 700 "$STATE_ROOT" "$STATE"
+  if [ -f "$KEY_FILE" ]; then ok "key pair: $KEY_NAME (private key in $(tildify "$KEY_FILE"))"; return; fi
+  if awsr ec2 describe-key-pairs --key-names "$KEY_NAME" >/dev/null 2>&1; then
+    local status
+    status="$(awsr cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)"
+    if [ -n "$status" ] && [ "$status" != ROLLBACK_COMPLETE ]; then
+      die "the lab exists but its private key is not on this machine, so nobody can log in to its instances.
+       If you have a copy of the key, put it at $(tildify "$KEY_FILE") (chmod 600) and rerun.
+       Otherwise rebuild: ./aws/aws-lab.sh clean, then ./aws/aws-lab.sh up (about 12 minutes)."
+    fi
+    warn "key pair $KEY_NAME exists in AWS without its private key and no lab uses it; replacing it"
+    awsr ec2 delete-key-pair --key-name "$KEY_NAME" >/dev/null
+  fi
+  ( umask 077
+    awsr ec2 create-key-pair --key-name "$KEY_NAME" --key-type ed25519 --key-format pem \
+      --tag-specifications "ResourceType=key-pair,Tags=[{Key=Name,Value=$STACK},{Key=Project,Value=$PROJECT_TAG}]" \
+      --query KeyMaterial --output text > "$KEY_FILE.tmp" ) \
+    || { rm -f "$KEY_FILE.tmp"; die "could not create key pair $KEY_NAME"; }
+  chmod 600 "$KEY_FILE.tmp"   # ssh-keygen refuses to read a key that others can read
+  # Validate before relying on it: a truncated or empty key would lock you out of the lab.
+  if ! grep -q -- '-----BEGIN' "$KEY_FILE.tmp" || ! grep -q -- '-----END' "$KEY_FILE.tmp" \
+     || { command -v ssh-keygen >/dev/null 2>&1 && ! ssh-keygen -y -f "$KEY_FILE.tmp" >/dev/null 2>&1; }; then
+    rm -f "$KEY_FILE.tmp"; awsr ec2 delete-key-pair --key-name "$KEY_NAME" >/dev/null 2>&1 || true
+    die "the private key AWS returned is not valid; nothing was built. Run up again."
+  fi
+  mv "$KEY_FILE.tmp" "$KEY_FILE"
+  ok "key pair: $KEY_NAME (private key saved and validated: $(tildify "$KEY_FILE"))"
+}
+
+admin_cidr() {
+  if [ -n "${PQC_ADMIN_CIDR:-}" ]; then ADMIN_CIDR="$PQC_ADMIN_CIDR"
+  else
+    local ip; ip="$(curl -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]')" \
+      || die "could not detect your public IP. Set PQC_ADMIN_CIDR=x.x.x.x/32"
+    ADMIN_CIDR="$ip/32"
+  fi
+  ok "SSH to ctrl allowed from: $ADMIN_CIDR only"
+}
+
+deploy_stack() {
+  local status
+  status="$(awsr cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)"
+  if [ "$status" = ROLLBACK_COMPLETE ]; then
+    warn "an earlier attempt failed and rolled back; removing it before trying again"
+    awsr cloudformation delete-stack --stack-name "$STACK"
+    awsr cloudformation wait stack-delete-complete --stack-name "$STACK"
+  fi
+  if [ -n "$status" ] && [ "$status" != ROLLBACK_COMPLETE ]; then
+    case "$status" in
+      CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE) ;;
+      *) die "stack $STACK is $status. Wait for it to finish, or run ./aws/aws-lab.sh clean, then up." ;;
+    esac
+    ok "existing lab $STACK kept as is (VMs are not rebuilt)"
+    sync_admin_cidr
+    return
+  fi
+  say "Creating the lab (VPC, security groups, two instances). About 3 minutes..."
+  awsr cloudformation deploy --stack-name "$STACK" \
+    --template-file "$HERE/pqc-lab.yaml" \
+    --no-fail-on-empty-changeset \
+    --tags Project=rhel-pqc-proof-demo \
+    --parameter-overrides \
+      "CtrlAmiId=$CTRL_AMI" "App1AmiId=$APP1_AMI" \
+      "CtrlRootDevice=$CTRL_ROOT" "App1RootDevice=$APP1_ROOT" \
+      "KeyName=$KEY_NAME" "AdminCidr=$ADMIN_CIDR" \
+    || die "stack deploy failed. See the Events tab of stack $STACK in the CloudFormation console."
+  ok "stack $STACK is ready"
+}
+
+wait_ssh() {  # wait_ssh <host alias> <label>
+  local i
+  for i in $(seq 1 60); do
+    if sshc -o BatchMode=yes "$1" true 2>/dev/null; then ok "$2 answers on SSH"; return; fi
+    sleep 5
+  done
+  die "$2 did not answer on SSH within 5 minutes"
+}
+
+wait_cloud_init() {  # wait_cloud_init <host alias> <label>
+  local rc=0
+  printf '    ...  %s: updating packages and installing (first boot, 3-6 minutes)\n' "$2"
+  sshc -o BatchMode=yes "$1" 'sudo cloud-init status --wait >/dev/null; test -f /var/lib/pqc-lab-ready' || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    sshc "$1" 'sudo tail -n 25 /var/log/cloud-init-output.log' || true
+    die "$2: first-boot setup failed (log above). Fix it, then rerun ./aws/aws-lab.sh up"
+  fi
+  ok "$2: packages updated and installed"
+}
+
+reboot_if_needed() {  # reboot_if_needed <host alias> <label>
+  if sshc "$1" 'sudo dnf -q needs-restarting -r >/dev/null 2>&1'; then
+    ok "$2: no reboot needed"; return
+  fi
+  printf '    ...  %s: rebooting so the updated kernel and OpenSSL are in use\n' "$2"
+  sshc "$1" 'sudo systemctl reboot' >/dev/null 2>&1 || true
+  sleep 15
+  wait_ssh "$1" "$2"
+}
+
+wire_ssh_ctrl_to_app1() {
+  local pub
+  pub="$(sshc pqc-ctrl 'test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519; cat ~/.ssh/id_ed25519.pub')"
+  printf '%s\n' "$pub" | sshc pqc-app1 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys &&
+    k="$(cat)"; grep -qxF "$k" ~/.ssh/authorized_keys || printf "%s\n" "$k" >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys'
+  sshc pqc-ctrl "ssh-keygen -R $APP1_IP_PRIV >/dev/null 2>&1 || true; ssh-keyscan -H $APP1_IP_PRIV 2>/dev/null >> ~/.ssh/known_hosts"
+  sshc pqc-ctrl "ssh -o BatchMode=yes ec2-user@$APP1_IP_PRIV true" || die "ctrl cannot SSH to app1 with its key"
+  ok "ctrl -> app1 SSH key login works"
+}
+
+copy_kit() {
+  # The kit goes over as a tar stream; lab state, keys and old evidence stay behind.
+  ( cd "$KIT" && COPYFILE_DISABLE=1 tar czf - \
+      --exclude './aws/.state' --exclude './pki' --exclude './evidence' --exclude './.git' . ) \
+    | sshc pqc-ctrl "mkdir -p ~/$REMOTE_KIT && tar xzf - -C ~/$REMOTE_KIT 2>/dev/null"
+  sshc pqc-ctrl "cd ~/$REMOTE_KIT && chmod +x demo.sh files/*.sh tests/*.sh aws/*.sh 2>/dev/null || true
+    sed -i -E 's/^app1 ansible_host=[^ ]+/app1 ansible_host=$APP1_IP_PRIV/; s/^ansible_user=.*/ansible_user=ec2-user/' inventory.ini"
+  sshc pqc-ctrl "cd ~/$REMOTE_KIT && grep -q '^app1 ansible_host=$APP1_IP_PRIV' inventory.ini && grep -q '^ansible_user=ec2-user' inventory.ini" \
+    || die "could not set inventory.ini on ctrl"
+  ok "kit copied to ctrl:~/$REMOTE_KIT, inventory.ini points at app1 ($APP1_IP_PRIV) as ec2-user"
+}
+
+check_ready() {
+  sshc pqc-ctrl 'command -v ansible-playbook && test -d /usr/share/ansible/collections/ansible_collections/redhat/rhel_system_roles' >/dev/null \
+    || die "ansible-core or rhel-system-roles is missing on ctrl"
+  ok "ansible-core and rhel-system-roles installed on ctrl"
+  sshc pqc-ctrl "cd ~/$REMOTE_KIT && ansible pqc_targets -m ansible.builtin.ping -o" >/dev/null \
+    || die "Ansible on ctrl cannot reach app1 (run: ./aws/aws-lab.sh ssh, then: ansible pqc_targets -m ping)"
+  ok "Ansible on ctrl reaches app1"
+  sshc pqc-ctrl 'cat /etc/redhat-release' | sed 's/^/    ctrl: /'
+  sshc pqc-app1 'cat /etc/redhat-release' | sed 's/^/    app1: /'
+}
+
+next_steps() {
+  cat <<EOF
+
+${G}${B}Lab ready.${O} Nothing from the demo has run yet. Your steps:
+
+  ${B}./aws/aws-lab.sh ssh${O}          log in to ctrl (you land in ~/$REMOTE_KIT)
+  ${B}./demo.sh preflight${O}           check both VMs + OpenSSL PQC self-test   (~2 min)
+  ${B}./demo.sh setup${O}               build the "before" state on app1        (~3 min)
+  ${B}./demo.sh${O}                     the paced 10-minute demo
+  ${B}./demo.sh reset${O}               back to "before" for the next audience
+
+  Report:  laptop: ${B}./aws/aws-lab.sh tunnel${O}, then on ctrl ${B}./demo.sh report${O}, open http://localhost:8088/report.html
+           CloudShell: ${B}./aws/aws-lab.sh report${O}, then Actions > Download file > pqc-report.html
+  Costs:   ${B}./aws/aws-lab.sh stop${O} when you are done; ${B}./aws/aws-lab.sh clean${O} deletes everything.
+  Lab key: $(tildify "$KEY_FILE")  (the only way into the lab; AWS keeps no copy)
+EOF
+}
+
+# --- commands ---------------------------------------------------------------
+cmd_up() {
+  need_tools; whoami_aws
+  pick_amis; ensure_key_pair; admin_cidr
+  deploy_stack
+  write_ssh_config "$(ctrl_public_ip)"
+  say "Waiting for first boot to finish on both instances..."
+  wait_ssh pqc-ctrl ctrl; wait_ssh pqc-app1 app1
+  wait_cloud_init pqc-ctrl ctrl; wait_cloud_init pqc-app1 app1
+  reboot_if_needed pqc-ctrl ctrl; reboot_if_needed pqc-app1 app1
+  say "Wiring Ansible and copying the kit..."
+  wire_ssh_ctrl_to_app1; copy_kit; check_ready
+  say "Final validation..."
+  run_checks || die "the lab is not ready (see the FAIL line above). Fix it, then run ./aws/aws-lab.sh up again."
+  next_steps
+}
+
+cmd_ssh()    { ensure_ssh_config; exec ssh -F "$SSH_CFG" -t pqc-ctrl "cd ~/$REMOTE_KIT 2>/dev/null; exec bash -l"; }
+cmd_app1()   { ensure_ssh_config; exec ssh -F "$SSH_CFG" -t pqc-app1; }
+cmd_tunnel() {
+  ensure_ssh_config
+  say "Forwarding http://localhost:8088 to ctrl. Run ./demo.sh report on ctrl. Ctrl-C to stop."
+  exec ssh -F "$SSH_CFG" -N -L 8088:127.0.0.1:8088 pqc-ctrl
+}
+cmd_report() {
+  ensure_ssh_config
+  sshc pqc-ctrl "cat ~/$REMOTE_KIT/evidence/report.html" > pqc-report.html 2>/dev/null \
+    || { rm -f pqc-report.html; die "no report on ctrl yet. Run ./demo.sh discover (or the demo) first."; }
+  ok "saved $(pwd)/pqc-report.html"
+}
+
+instance_ids() { printf '%s %s' "$(stack_out CtrlInstanceId)" "$(stack_out App1InstanceId)"; }
+
+cmd_status() {
+  stack_exists || { echo "No lab ($STACK) in $REGION."; return; }
+  # shellcheck disable=SC2046
+  awsr ec2 describe-instances --instance-ids $(instance_ids) \
+    --query 'Reservations[].Instances[].[Tags[?Key==`Name`]|[0].Value,State.Name,InstanceType,PrivateIpAddress,PublicIpAddress]' \
+    --output table
+}
+cmd_stop() {
+  stack_exists || die "no lab ($STACK) in $REGION"
+  # shellcheck disable=SC2046
+  awsr ec2 stop-instances --instance-ids $(instance_ids) >/dev/null
+  # shellcheck disable=SC2046
+  awsr ec2 wait instance-stopped --instance-ids $(instance_ids)
+  ok "both instances stopped (disks are kept; start again with ./aws/aws-lab.sh start)"
+}
+cmd_start() {
+  stack_exists || die "no lab ($STACK) in $REGION"
+  # shellcheck disable=SC2046
+  awsr ec2 start-instances --instance-ids $(instance_ids) >/dev/null
+  # shellcheck disable=SC2046
+  awsr ec2 wait instance-running --instance-ids $(instance_ids)
+  write_ssh_config "$(ctrl_public_ip)"
+  sync_admin_cidr
+  wait_ssh pqc-ctrl ctrl; wait_ssh pqc-app1 app1
+  ok "lab running. Log in with ./aws/aws-lab.sh ssh"
+}
+# --- check: read-only validation, one row per step --------------------------
+CK_FAILS=0; CK_SKIP=""; CK_FIX=""
+row() {  # row <PASS|WARN|FAIL|SKIP> <check> [detail] [fix]
+  local c="$G"; case "$1" in WARN) c="$Y";; FAIL) c="$R";; SKIP) c="$D";; esac
+  printf '  %s[%-4s]%s %-34s %s\n' "$c" "$1" "$O" "$2" "${3:-}"
+  if [ "$1" = FAIL ]; then
+    CK_FAILS=$((CK_FAILS + 1)); [ -n "${4:-}" ] && printf '         %sfix:%s %s\n' "$B" "$O" "$4"
+    [ -z "$CK_FIX" ] && CK_FIX="${4:-}"
+  fi
+  if [ "$1" = WARN ] && [ -n "${4:-}" ]; then printf '         %snote:%s %s\n' "$B" "$O" "$4"; fi
+}
+gate() {  # gate <check> : prints SKIP and returns 1 when an earlier step failed
+  [ -z "$CK_SKIP" ] && return 0
+  row SKIP "$1" "(needs: $CK_SKIP)"; return 1
+}
+
+run_checks() {
+  CK_FAILS=0; CK_SKIP=""; CK_FIX=""; CK_NOKEY=0
+  printf '\n  %sLab check%s  stack %s, region %s\n' "$B" "$O" "$STACK" "$REGION"
+  local who status ids states ip sg cur out
+  # 1. AWS access
+  if who="$(awsr sts get-caller-identity --query Arn --output text 2>&1)"; then row PASS "AWS credentials" "$who"
+  else row FAIL "AWS credentials" "${who%%$'\n'*}" "Laptop: aws configure. CloudShell: reload the page."; CK_SKIP="AWS credentials"; fi
+  # 2. local key
+  if gate "Lab key on this machine"; then
+    if [ -f "$KEY_FILE" ] && grep -q -- '-----BEGIN' "$KEY_FILE"; then row PASS "Lab key on this machine" "$(tildify "$KEY_FILE")"
+    else row FAIL "Lab key on this machine" "missing: $(tildify "$KEY_FILE")" "./aws/aws-lab.sh clean, then ./aws/aws-lab.sh up"; CK_NOKEY=1; fi
+  fi
+  # 3. key pair in AWS
+  if gate "Key pair in AWS"; then
+    if awsr ec2 describe-key-pairs --key-names "$KEY_NAME" >/dev/null 2>&1; then row PASS "Key pair in AWS" "$KEY_NAME"
+    else row FAIL "Key pair in AWS" "$KEY_NAME not found" "./aws/aws-lab.sh clean, then ./aws/aws-lab.sh up"; CK_SKIP="the key pair"; fi
+  fi
+  # 4. stack
+  if gate "CloudFormation stack"; then
+    status="$(awsr cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)"
+    case "$status" in
+      CREATE_COMPLETE|UPDATE_COMPLETE) row PASS "CloudFormation stack" "$STACK $status" ;;
+      *_IN_PROGRESS) row FAIL "CloudFormation stack" "$STACK $status" "wait a minute and run check again"; CK_SKIP="the stack" ;;
+      "") row FAIL "CloudFormation stack" "not found" "./aws/aws-lab.sh up"; CK_SKIP="the stack" ;;
+      *) row FAIL "CloudFormation stack" "$STACK $status" "./aws/aws-lab.sh clean, then ./aws/aws-lab.sh up"; CK_SKIP="the stack" ;;
+    esac
+  fi
+  # 5. instances
+  if gate "Instances running"; then
+    ids="$(instance_ids)"
+    # shellcheck disable=SC2086
+    states="$(awsr ec2 describe-instances --instance-ids $ids --query 'Reservations[].Instances[].State.Name' --output text 2>/dev/null | tr '\t' ' ' || true)"
+    if [ "$(printf '%s' "$states" | tr ' ' '\n' | grep -c '^running$')" = 2 ]; then row PASS "Instances running" "ctrl + app1"
+    else row FAIL "Instances running" "state: ${states:-unknown}" "./aws/aws-lab.sh start"; CK_SKIP="running instances"; fi
+  fi
+  # 6. SSH rule vs your IP
+  if gate "SSH rule allows your IP"; then
+    admin_cidr >/dev/null
+    sg="$(awsr cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id CtrlSecurityGroup \
+          --query StackResourceDetail.PhysicalResourceId --output text 2>/dev/null || true)"
+    cur="$(awsr ec2 describe-security-groups --group-ids "$sg" --query 'SecurityGroups[0].IpPermissions[0].IpRanges[0].CidrIp' --output text 2>/dev/null || true)"
+    if [ "$cur" = "$ADMIN_CIDR" ]; then row PASS "SSH rule allows your IP" "$ADMIN_CIDR"
+    else row FAIL "SSH rule allows your IP" "rule is $cur, you are $ADMIN_CIDR" "./aws/aws-lab.sh start (updates the rule)"; CK_SKIP="the SSH rule"; fi
+  fi
+  # 7. SSH to ctrl (needs the local key; the AWS-side rows above do not)
+  [ "$CK_NOKEY" = 1 ] && [ -z "$CK_SKIP" ] && CK_SKIP="the lab key"
+  if gate "SSH to ctrl"; then
+    ip="$(ctrl_public_ip)"; write_ssh_config "$ip"
+    if sshc -o BatchMode=yes -o ConnectTimeout=15 pqc-ctrl true 2>/dev/null; then row PASS "SSH to ctrl" "ec2-user@$ip"
+    else row FAIL "SSH to ctrl" "ec2-user@$ip refused or timed out" "./aws/aws-lab.sh status; on a VPN set PQC_ADMIN_CIDR"; CK_SKIP="SSH to ctrl"; fi
+  fi
+  # 8. first boot finished
+  if gate "First-boot setup (both VMs)"; then
+    if sshc pqc-ctrl 'test -f /var/lib/pqc-lab-ready' 2>/dev/null && sshc pqc-app1 'test -f /var/lib/pqc-lab-ready' 2>/dev/null
+    then row PASS "First-boot setup (both VMs)" "updates and packages installed"
+    else row FAIL "First-boot setup (both VMs)" "not finished or failed" "./aws/aws-lab.sh up (shows the log)"; CK_SKIP="first boot"; fi
+  fi
+  # 9. ctrl -> app1
+  if gate "SSH ctrl -> app1 (Ansible path)"; then
+    if sshc pqc-ctrl "ssh -o BatchMode=yes -o ConnectTimeout=10 ec2-user@$APP1_IP_PRIV true" 2>/dev/null
+    then row PASS "SSH ctrl -> app1 (Ansible path)" "ec2-user@$APP1_IP_PRIV with ctrl's key"
+    else row FAIL "SSH ctrl -> app1 (Ansible path)" "key login failed" "./aws/aws-lab.sh up (rewires the key)"; CK_SKIP="ctrl -> app1"; fi
+  fi
+  # 10. tools on ctrl
+  if gate "Ansible + system roles on ctrl"; then
+    out="$(sshc pqc-ctrl 'ansible --version 2>/dev/null | head -1; test -d /usr/share/ansible/collections/ansible_collections/redhat/rhel_system_roles && echo ROLES' 2>/dev/null || true)"
+    if printf '%s' "$out" | grep -q ROLES && printf '%s' "$out" | grep -q '^ansible'; then
+      row PASS "Ansible + system roles on ctrl" "$(printf '%s' "$out" | head -1 | sed 's/^ansible //')"
+    else row FAIL "Ansible + system roles on ctrl" "missing" "./aws/aws-lab.sh up"; CK_SKIP="Ansible on ctrl"; fi
+  fi
+  # 11. kit + inventory
+  if gate "Kit and inventory on ctrl"; then
+    if sshc pqc-ctrl "test -x ~/$REMOTE_KIT/demo.sh && grep -q '^app1 ansible_host=$APP1_IP_PRIV' ~/$REMOTE_KIT/inventory.ini && grep -q '^ansible_user=ec2-user' ~/$REMOTE_KIT/inventory.ini" 2>/dev/null
+    then row PASS "Kit and inventory on ctrl" "~/$REMOTE_KIT -> app1 $APP1_IP_PRIV as ec2-user"
+    else row FAIL "Kit and inventory on ctrl" "missing or not configured" "./aws/aws-lab.sh up (copies the kit)"; CK_SKIP="the kit"; fi
+  fi
+  # 12. Ansible reaches app1
+  if gate "Ansible reaches app1"; then
+    if sshc pqc-ctrl "cd ~/$REMOTE_KIT && ansible pqc_targets -m ansible.builtin.ping -o" >/dev/null 2>&1
+    then row PASS "Ansible reaches app1" "ping: pong"
+    else row FAIL "Ansible reaches app1" "ansible ping failed" "./aws/aws-lab.sh ssh, then: ansible pqc_targets -m ping"; CK_SKIP="Ansible to app1"; fi
+  fi
+  # 13. RHEL releases
+  if gate "RHEL releases"; then
+    local rc ra
+    rc="$(sshc pqc-ctrl 'sed -n "s/.*release \([0-9.]*\).*/\1/p" /etc/redhat-release' 2>/dev/null || true)"
+    ra="$(sshc pqc-app1 'sed -n "s/.*release \([0-9.]*\).*/\1/p" /etc/redhat-release' 2>/dev/null || true)"
+    if ver_ge "$rc" 10.1 && { ver_ge "$ra" 10.1 || { ver_ge "$ra" 9.7 && ! ver_ge "$ra" 10.0; }; }; then
+      row PASS "RHEL releases" "ctrl $rc, app1 $ra"
+    else row FAIL "RHEL releases" "ctrl ${rc:-?}, app1 ${ra:-?}" "ctrl needs 10.1+, app1 9.7+ or 10.1+"; fi
+  fi
+  echo
+  if [ "$CK_FAILS" -eq 0 ]; then printf '  %sRESULT: READY%s  next: ./aws/aws-lab.sh ssh, then ./demo.sh preflight\n' "$G$B" "$O"; return 0; fi
+  printf '  %sRESULT: NOT READY%s  (%d failed)  fix first: %s\n' "$R$B" "$O" "$CK_FAILS" "${CK_FIX:-see above}"; return 1
+}
+
+ver_ge() {  # ver_ge <a> <b> : a >= b for major.minor
+  [ -n "$1" ] || return 1
+  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, ".");
+    if (x[1] + 0 != y[1] + 0) exit !(x[1] + 0 > y[1] + 0); exit !(x[2] + 0 >= y[2] + 0) }'
+}
+
+cmd_check() { need_tools; run_checks; }
+
+# --- clean: remove everything the lab created, then prove it -----------------
+lab_q() {  # lab_q <aws args...>: one result per line; prints __ERROR__ if the query itself failed
+  local out
+  if out="$(awsr "$@" --output text 2>/dev/null)"; then
+    printf '%s\n' "$out" | tr '\t' '\n' | sed '/^$/d;/^None$/d'
+  else echo __ERROR__; fi
+}
+lab_stacks() {  # stacks named $STACK or tagged Project=$PROJECT_TAG (not yet deleted)
+  lab_q cloudformation describe-stacks \
+    --query "Stacks[?StackName=='$STACK' || Tags[?Key=='Project' && Value=='$PROJECT_TAG']].StackName" | sort -u
+}
+lab_instances() {  # tagged instances that are not terminated
+  lab_q ec2 describe-instances \
+    --filters "Name=tag:Project,Values=$PROJECT_TAG" "Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down" \
+    --query 'Reservations[].Instances[].InstanceId'
+}
+lab_keypairs() {  # key pairs tagged for the lab, named after a lab stack, or named pqc-demo-lab*
+  { lab_q ec2 describe-key-pairs \
+      --query "KeyPairs[?starts_with(KeyName, 'pqc-demo-lab') || Tags[?Key=='Project' && Value=='$PROJECT_TAG']].KeyName"
+    local st; for st in "$@"; do   # "not found" is normal here, so errors are ignored
+      awsr ec2 describe-key-pairs --key-names "$st-$REGION" --query 'KeyPairs[].KeyName' --output text 2>/dev/null || true
+    done; } | sed '/^$/d;/^None$/d' | sort -u
+}
+lab_tagged() {  # lab_tagged <describe-vpcs|describe-security-groups|describe-volumes> <query>
+  lab_q ec2 "$1" --filters "Name=tag:Project,Values=$PROJECT_TAG" --query "$2"
+}
+lab_local_dirs() {
+  local d
+  for d in "$STATE_ROOT"/*-"$REGION" "$HERE/.state"; do [ -e "$d" ] && printf '%s\n' "$d"; done
+  return 0
+}
+
+cmd_clean() {
+  need_tools; whoami_aws
+  local stacks instances keys locals st id k d answer failed=0
+  stacks="$(lab_stacks)"; instances="$(lab_instances)"
+  # shellcheck disable=SC2086
+  keys="$(lab_keypairs $stacks "$STACK")"; locals="$(lab_local_dirs)"
+  case "$stacks$instances$keys" in *__ERROR__*)
+    die "could not list the lab's resources in $REGION (does your AWS user have CloudFormation and EC2 read access?). Nothing was deleted." ;;
+  esac
+  say "Lab resources in $REGION:"
+  [ -n "$stacks" ]    && printf '%s\n' "$stacks"    | sed 's/^/      stack:     /'
+  [ -n "$instances" ] && printf '%s\n' "$instances" | sed 's/^/      instance:  /'
+  [ -n "$keys" ]      && printf '%s\n' "$keys"      | sed 's/^/      key pair:  /'
+  [ -n "$locals" ]    && printf '%s\n' "$locals"    | while read -r d; do printf '      local:     %s\n' "$(tildify "$d")"; done
+  if [ -z "$stacks$instances$keys$locals" ]; then
+    ok "nothing to delete"
+  else
+    if [ "${PQC_ASSUME_YES:-0}" != 1 ]; then
+      printf '\n  This permanently deletes everything listed above: the VMs, their disks, the network and the keys.\n'
+      printf '  Type %sclean%s to confirm: ' "$B" "$O"
+      read -r answer
+      [ "$answer" = clean ] || die "not confirmed; nothing deleted"
+    fi
+    # Step 1: stacks (removes the VMs, disks, VPC, subnet, gateway, routes, security groups)
+    for st in $stacks; do
+      say "Deleting stack $st (about 2-3 minutes)..."
+      awsr cloudformation delete-stack --stack-name "$st"
+      if awsr cloudformation wait stack-delete-complete --stack-name "$st" 2>/dev/null; then ok "stack $st deleted"
+      else
+        warn "stack $st did not delete cleanly; retrying once"
+        awsr cloudformation describe-stack-events --stack-name "$st" \
+          --query "StackEvents[?ResourceStatus=='DELETE_FAILED'].[LogicalResourceId,ResourceStatusReason]" --output text 2>/dev/null \
+          | head -5 | sed 's/^/           /'
+        awsr cloudformation delete-stack --stack-name "$st"
+        if awsr cloudformation wait stack-delete-complete --stack-name "$st" 2>/dev/null; then ok "stack $st deleted"
+        else warn "stack $st still not deleted; see CloudFormation console > $st > Events"; failed=1; fi
+      fi
+    done
+    # Step 2: any lab instance left outside a stack
+    instances="$(lab_instances | grep -v __ERROR__ || true)"
+    if [ -n "$instances" ]; then
+      # shellcheck disable=SC2086
+      awsr ec2 terminate-instances --instance-ids $instances >/dev/null
+      # shellcheck disable=SC2086
+      awsr ec2 wait instance-terminated --instance-ids $instances && ok "terminated: $(printf '%s ' $instances)"
+    fi
+    # Step 3: key pairs
+    for k in $keys; do
+      if awsr ec2 delete-key-pair --key-name "$k" >/dev/null 2>&1; then ok "key pair $k deleted"; else warn "could not delete key pair $k"; fi
+    done
+    # Step 4: local lab files (keys, ssh_config, known_hosts)
+    printf '%s\n' "$locals" | while read -r d; do
+      if [ -n "$d" ]; then rm -rf "$d" && ok "removed $(tildify "$d")"; fi
+    done
+    rmdir "$STATE_ROOT" 2>/dev/null || true
+  fi
+  # Step 5: verify from fresh queries
+  printf '\n  %sClean check%s  region %s\n' "$B" "$O" "$REGION"
+  CK_FAILS=0; CK_SKIP=""; CK_FIX=""
+  local left
+  vrow() {  # vrow <label> <leftovers> <fix>
+    case "$2" in
+      "") row PASS "$1" ;;
+      *__ERROR__*) row FAIL "$1" "could not query AWS" "check your AWS permissions, then run clean again" ;;
+      *) row FAIL "$1" "$(echo $2)" "$3" ;;
+    esac
+  }
+  vrow "No lab stacks"          "$(lab_stacks)"    "run clean again; if it repeats: CloudFormation console > stack > Events"
+  vrow "No lab VMs"             "$(lab_instances)" "run clean again"
+  vrow "No lab disks"           "$(lab_tagged describe-volumes 'Volumes[].VolumeId')" "EC2 console > Volumes"
+  vrow "No lab network (VPC)"   "$(lab_tagged describe-vpcs 'Vpcs[].VpcId')" "VPC console > Your VPCs"
+  vrow "No lab security groups" "$(lab_tagged describe-security-groups 'SecurityGroups[].GroupId')" "EC2 console > Security groups"
+  vrow "No lab key pairs"       "$(lab_keypairs "$STACK")" "EC2 console > Key pairs"
+  left="$(lab_local_dirs)"; vrow "No local lab files" "$left" "rm -rf $(tildify "$STATE_ROOT")"
+  echo
+  if [ "$CK_FAILS" -eq 0 ] && [ "$failed" -eq 0 ]; then
+    printf '  %sRESULT: CLEAN%s  nothing from the lab is left in %s.\n' "$G$B" "$O" "$REGION"
+    printf '  To also remove the kit from this machine: cd ~ && rm -rf rhel-pqc-proof-demo rhel-pqc-proof-demo.tar.gz\n'
+    printf '  To build a fresh lab instead:            ./aws/aws-lab.sh up\n'
+    return 0
+  fi
+  printf '  %sRESULT: NOT CLEAN%s  see the FAIL lines above.\n' "$R$B" "$O"; return 1
+}
+
+case "${1:-}" in
+  up)     cmd_up ;;
+  ssh)    cmd_ssh ;;
+  app1)   cmd_app1 ;;
+  tunnel) cmd_tunnel ;;
+  report) cmd_report ;;
+  status) cmd_status ;;
+  stop)   cmd_stop ;;
+  start)  cmd_start ;;
+  check)  cmd_check ;;
+  clean|down) cmd_clean ;;
+  *) awk 'NR == 1 { next } /^# -+$/ { if (++n == 2) exit; next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 1 ;;
+esac
